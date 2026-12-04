@@ -1,0 +1,9 @@
+apiVersion: 1
+providers:
+  - name: football
+    folder: Football
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    options:
+      path: /etc/grafana/provisioning/dashboards   # taruh file dashboard .json di folder ini

@@ -1,0 +1,699 @@
+{
+ "uid": "football-live",
+ "title": "Football Match Analytics (Live)",
+ "tags": [
+  "football",
+  "streaming"
+ ],
+ "timezone": "browser",
+ "schemaVersion": 39,
+ "version": 3,
+ "editable": true,
+ "refresh": "5s",
+ "time": {
+  "from": "now-15m",
+  "to": "now"
+ },
+ "templating": {
+  "list": [
+   {
+    "name": "match",
+    "label": "Pertandingan",
+    "type": "query",
+    "datasource": {
+     "uid": "football-postgres"
+    },
+    "refresh": 1,
+    "sort": 0,
+    "query": "SELECT m.match_id AS __value, 'Pekan ' || COALESCE(m.match_week::text,'?') || ' | ' || to_char(m.match_date,'YYYY-MM-DD') || '  ' || h.team_name || ' vs ' || a.team_name AS __text FROM dim_match m JOIN dim_team h ON h.team_id = m.home_team_id JOIN dim_team a ON a.team_id = m.away_team_id ORDER BY m.match_date, m.match_id",
+    "current": {},
+    "includeAll": false,
+    "multi": false
+   }
+  ]
+ },
+ "panels": [
+  {
+   "id": 12,
+   "type": "stat",
+   "title": "Info pertandingan",
+   "datasource": {
+    "uid": "football-postgres"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 0,
+    "w": 24,
+    "h": 3
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "uid": "football-postgres"
+     },
+     "format": "table",
+     "rawQuery": true,
+     "editorMode": "code",
+     "rawSql": "SELECT 'Pekan ' || COALESCE(m.match_week::text, '?')\n       || '   |   ' || to_char(m.match_date, 'DD Mon YYYY') || COALESCE('  ' || left(m.kick_off, 5), '')\n       || COALESCE('   |   ' || m.stadium_name, '')\n       || '   |   ' || COALESCE(c.competition_name || ' ' || c.season_name, 'Premier League') AS \"Info\"\nFROM dim_match m\nLEFT JOIN dim_competition c ON c.competition_id = m.competition_id AND c.season_id = m.season_id\nWHERE m.match_id = $match"
+    }
+   ],
+   "options": {
+    "reduceOptions": {
+     "values": false,
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "/^Info$/"
+    },
+    "textMode": "value",
+    "colorMode": "none",
+    "graphMode": "none",
+    "orientation": "auto",
+    "justifyMode": "center",
+    "text": {
+     "valueSize": 24
+    }
+   },
+   "fieldConfig": {
+    "defaults": {
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "text"
+     }
+    },
+    "overrides": []
+   },
+   "description": "Pekan, tanggal, jam kick-off, dan stadion dari metadata StatsBomb (kosong/'?' jika field tidak ada)."
+  },
+  {
+   "id": 9,
+   "type": "stat",
+   "title": "Status pertandingan",
+   "datasource": {
+    "uid": "football-postgres"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 3,
+    "w": 8,
+    "h": 4
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "uid": "football-postgres"
+     },
+     "format": "table",
+     "rawQuery": true,
+     "editorMode": "code",
+     "rawSql": "SELECT\n  COALESCE(MAX(e.minute), 0) AS \"Menit\",\n  CASE\n    WHEN COUNT(*) = 0 THEN 'BELUM MULAI'\n    WHEN COALESCE(bool_or(t.event_type = 'Half End' AND e.period = 2), false) THEN 'SELESAI'\n    WHEN COALESCE(bool_or(t.event_type = 'Half End' AND e.period = 1), false)\n         AND NOT COALESCE(bool_or(t.event_type = 'Half Start' AND e.period = 2), false) THEN 'ISTIRAHAT'\n    ELSE 'BERLANGSUNG'\n  END AS \"Status\",\n  COALESCE(ROUND(EXTRACT(EPOCH FROM (now() - MAX(e.ingested_at)))), 0) AS \"Data terakhir\"\nFROM fact_event e\nJOIN dim_event_type t ON t.event_type_id = e.event_type_id\nWHERE e.match_id = $match"
+    }
+   ],
+   "options": {
+    "reduceOptions": {
+     "values": false,
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "/^Status$/"
+    },
+    "textMode": "value",
+    "colorMode": "background",
+    "graphMode": "none",
+    "orientation": "auto",
+    "justifyMode": "center"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "color": {
+      "mode": "thresholds"
+     },
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "gray",
+        "value": null
+       }
+      ]
+     },
+     "mappings": [
+      {
+       "type": "value",
+       "options": {
+        "BERLANGSUNG": {
+         "color": "green",
+         "text": "BERLANGSUNG",
+         "index": 0
+        },
+        "ISTIRAHAT": {
+         "color": "yellow",
+         "text": "ISTIRAHAT",
+         "index": 1
+        },
+        "SELESAI": {
+         "color": "blue",
+         "text": "SELESAI",
+         "index": 2
+        },
+        "BELUM MULAI": {
+         "color": "gray",
+         "text": "BELUM MULAI",
+         "index": 3
+        }
+       }
+      }
+     ]
+    },
+    "overrides": []
+   },
+   "description": "Disimpulkan dari event 'Half Start' dan 'Half End' yang sudah masuk ke fact_event."
+  },
+  {
+   "id": 10,
+   "type": "stat",
+   "title": "Menit pertandingan",
+   "datasource": {
+    "uid": "football-postgres"
+   },
+   "gridPos": {
+    "x": 8,
+    "y": 3,
+    "w": 8,
+    "h": 4
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "uid": "football-postgres"
+     },
+     "format": "table",
+     "rawQuery": true,
+     "editorMode": "code",
+     "rawSql": "SELECT\n  COALESCE(MAX(e.minute), 0) AS \"Menit\",\n  CASE\n    WHEN COUNT(*) = 0 THEN 'BELUM MULAI'\n    WHEN COALESCE(bool_or(t.event_type = 'Half End' AND e.period = 2), false) THEN 'SELESAI'\n    WHEN COALESCE(bool_or(t.event_type = 'Half End' AND e.period = 1), false)\n         AND NOT COALESCE(bool_or(t.event_type = 'Half Start' AND e.period = 2), false) THEN 'ISTIRAHAT'\n    ELSE 'BERLANGSUNG'\n  END AS \"Status\",\n  COALESCE(ROUND(EXTRACT(EPOCH FROM (now() - MAX(e.ingested_at)))), 0) AS \"Data terakhir\"\nFROM fact_event e\nJOIN dim_event_type t ON t.event_type_id = e.event_type_id\nWHERE e.match_id = $match"
+    }
+   ],
+   "options": {
+    "reduceOptions": {
+     "values": false,
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "/^Menit$/"
+    },
+    "textMode": "value",
+    "colorMode": "background",
+    "graphMode": "none",
+    "orientation": "auto",
+    "justifyMode": "center"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "color": {
+      "mode": "thresholds"
+     },
+     "unit": "suffix: menit",
+     "decimals": 0,
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "purple",
+        "value": null
+       }
+      ]
+     }
+    },
+    "overrides": []
+   },
+   "description": "Menit terbesar dari event yang sudah diterima pipeline. Menit tambahan waktu ikut terhitung (mis. 47 = tambahan waktu babak 1)."
+  },
+  {
+   "id": 11,
+   "type": "stat",
+   "title": "Data terakhir masuk",
+   "datasource": {
+    "uid": "football-postgres"
+   },
+   "gridPos": {
+    "x": 16,
+    "y": 3,
+    "w": 8,
+    "h": 4
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "uid": "football-postgres"
+     },
+     "format": "table",
+     "rawQuery": true,
+     "editorMode": "code",
+     "rawSql": "SELECT\n  COALESCE(MAX(e.minute), 0) AS \"Menit\",\n  CASE\n    WHEN COUNT(*) = 0 THEN 'BELUM MULAI'\n    WHEN COALESCE(bool_or(t.event_type = 'Half End' AND e.period = 2), false) THEN 'SELESAI'\n    WHEN COALESCE(bool_or(t.event_type = 'Half End' AND e.period = 1), false)\n         AND NOT COALESCE(bool_or(t.event_type = 'Half Start' AND e.period = 2), false) THEN 'ISTIRAHAT'\n    ELSE 'BERLANGSUNG'\n  END AS \"Status\",\n  COALESCE(ROUND(EXTRACT(EPOCH FROM (now() - MAX(e.ingested_at)))), 0) AS \"Data terakhir\"\nFROM fact_event e\nJOIN dim_event_type t ON t.event_type_id = e.event_type_id\nWHERE e.match_id = $match"
+    }
+   ],
+   "options": {
+    "reduceOptions": {
+     "values": false,
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "/^Data terakhir$/"
+    },
+    "textMode": "value",
+    "colorMode": "background",
+    "graphMode": "none",
+    "orientation": "auto",
+    "justifyMode": "center"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "color": {
+      "mode": "thresholds"
+     },
+     "unit": "s",
+     "decimals": 0,
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "green",
+        "value": null
+       },
+       {
+        "color": "yellow",
+        "value": 15
+       },
+       {
+        "color": "red",
+        "value": 60
+       }
+      ]
+     }
+    },
+    "overrides": []
+   },
+   "description": "Berapa detik lalu event terakhir untuk pertandingan ini masuk ke database. Hijau: masih mengalir. Merah: tidak ada data baru."
+  },
+  {
+   "id": 1,
+   "type": "stat",
+   "title": "Skor live",
+   "datasource": {
+    "uid": "football-postgres"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 7,
+    "w": 8,
+    "h": 5
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "uid": "football-postgres"
+     },
+     "format": "table",
+     "rawQuery": true,
+     "editorMode": "code",
+     "rawSql": "SELECT t.team_name AS \"Tim\", COALESCE(SUM(w.goals),0) AS \"Gol\"\nFROM dim_match m\nJOIN dim_team t ON t.team_id IN (m.home_team_id, m.away_team_id)\nLEFT JOIN fact_match_window w ON w.match_id = m.match_id AND w.team_id = t.team_id\nWHERE m.match_id = $match\nGROUP BY t.team_name, t.team_id, m.home_team_id\nORDER BY (t.team_id <> m.home_team_id)"
+    }
+   ],
+   "options": {
+    "reduceOptions": {
+     "values": true,
+     "calcs": [],
+     "fields": "/^Gol$/"
+    },
+    "textMode": "value_and_name",
+    "colorMode": "background",
+    "graphMode": "none",
+    "orientation": "horizontal",
+    "justifyMode": "center"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "color": {
+      "mode": "thresholds"
+     },
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "blue",
+        "value": null
+       }
+      ]
+     }
+    },
+    "overrides": []
+   },
+   "description": "Gol = tembakan bergol + gol bunuh diri (Own Goal For), dihitung dari fact_match_window. Bukan kolom skor akhir di dim_match."
+  },
+  {
+   "id": 2,
+   "type": "table",
+   "title": "Statistik tim (kumulatif)",
+   "datasource": {
+    "uid": "football-postgres"
+   },
+   "gridPos": {
+    "x": 8,
+    "y": 7,
+    "w": 16,
+    "h": 5
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "uid": "football-postgres"
+     },
+     "format": "table",
+     "rawQuery": true,
+     "editorMode": "code",
+     "rawSql": "SELECT t.team_name AS \"Tim\",\n       CASE WHEN t.team_id = m.home_team_id THEN 'Kandang' ELSE 'Tandang' END AS \"Peran\",\n       COALESCE(SUM(w.goals),0) AS \"Gol\",\n       ROUND(COALESCE(SUM(w.xg_sum),0),2) AS \"xG\",\n       COALESCE(SUM(w.shots),0) AS \"Tembakan\",\n       COALESCE(SUM(w.shots_on_target),0) AS \"On target\",\n       ROUND(100.0*SUM(w.passes_completed)/NULLIF(SUM(w.passes),0),1) AS \"Akurasi umpan %\",\n       COALESCE(SUM(w.passes),0) AS \"Umpan\",\n       COALESCE(SUM(w.pressures),0) AS \"Pressure\",\n       COALESCE(SUM(w.ball_recoveries),0) AS \"Recovery\",\n       COALESCE(SUM(w.fouls_committed),0) AS \"Pelanggaran\"\nFROM dim_match m\nJOIN dim_team t ON t.team_id IN (m.home_team_id, m.away_team_id)\nLEFT JOIN fact_match_window w ON w.match_id = m.match_id AND w.team_id = t.team_id\nWHERE m.match_id = $match\nGROUP BY t.team_name, t.team_id, m.home_team_id\nORDER BY (t.team_id <> m.home_team_id)"
+    }
+   ],
+   "options": {},
+   "fieldConfig": {
+    "defaults": {},
+    "overrides": []
+   }
+  },
+  {
+   "id": 3,
+   "type": "trend",
+   "title": "xG kumulatif per menit",
+   "datasource": {
+    "uid": "football-postgres"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 12,
+    "w": 12,
+    "h": 9
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "uid": "football-postgres"
+     },
+     "format": "table",
+     "rawQuery": true,
+     "editorMode": "code",
+     "rawSql": "SELECT c.window_start AS \"Menit\",\n       MAX(CASE WHEN c.team_id = m.home_team_id THEN c.xg_cum END) AS \"xG kandang\",\n       MAX(CASE WHEN c.team_id = m.away_team_id THEN c.xg_cum END) AS \"xG tandang\"\nFROM v_match_cumulative c\nJOIN dim_match m ON m.match_id = c.match_id\nWHERE c.match_id = $match\nGROUP BY c.window_start\nORDER BY 1"
+    }
+   ],
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "xField": "Menit"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {
+      "spanNulls": true,
+      "lineWidth": 2,
+      "showPoints": "never",
+      "axisLabel": "xG"
+     }
+    },
+    "overrides": []
+   },
+   "description": "Sumbu X = menit pertandingan."
+  },
+  {
+   "id": 4,
+   "type": "barchart",
+   "title": "Possession per 15 menit (%)",
+   "datasource": {
+    "uid": "football-postgres"
+   },
+   "gridPos": {
+    "x": 12,
+    "y": 12,
+    "w": 12,
+    "h": 9
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "uid": "football-postgres"
+     },
+     "format": "table",
+     "rawQuery": true,
+     "editorMode": "code",
+     "rawSql": "WITH b AS (\n  SELECT (w.window_start/15) AS blk, w.team_id, SUM(w.possession_events) AS pe\n  FROM fact_match_window w WHERE w.match_id = $match GROUP BY 1, 2\n)\nSELECT (blk*15)::text || '-' || (blk*15+14)::text AS \"Menit\",\n       ROUND(100.0*MAX(CASE WHEN b.team_id = m.home_team_id THEN pe END)/NULLIF(SUM(pe),0),1) AS \"Kandang %\",\n       ROUND(100.0*MAX(CASE WHEN b.team_id = m.away_team_id THEN pe END)/NULLIF(SUM(pe),0),1) AS \"Tandang %\"\nFROM b CROSS JOIN dim_match m\nWHERE m.match_id = $match\nGROUP BY blk ORDER BY blk"
+    }
+   ],
+   "options": {
+    "xField": "Menit",
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "showValue": "auto",
+    "barWidth": 0.9,
+    "groupWidth": 0.7,
+    "tooltip": {
+     "mode": "multi"
+    }
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percent",
+     "min": 0,
+     "max": 100
+    },
+    "overrides": []
+   },
+   "description": "Perkiraan dari jumlah event saat tim menguasai bola, bukan durasi."
+  },
+  {
+   "id": 5,
+   "type": "barchart",
+   "title": "Pressure per 15 menit",
+   "datasource": {
+    "uid": "football-postgres"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 21,
+    "w": 8,
+    "h": 8
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "uid": "football-postgres"
+     },
+     "format": "table",
+     "rawQuery": true,
+     "editorMode": "code",
+     "rawSql": "WITH b AS (\n  SELECT (w.window_start/15) AS blk, w.team_id, SUM(w.pressures) AS pr\n  FROM fact_match_window w WHERE w.match_id = $match GROUP BY 1, 2\n)\nSELECT (blk*15)::text || '-' || (blk*15+14)::text AS \"Menit\",\n       MAX(CASE WHEN b.team_id = m.home_team_id THEN pr END) AS \"Kandang\",\n       MAX(CASE WHEN b.team_id = m.away_team_id THEN pr END) AS \"Tandang\"\nFROM b CROSS JOIN dim_match m\nWHERE m.match_id = $match\nGROUP BY blk ORDER BY blk"
+    }
+   ],
+   "options": {
+    "xField": "Menit",
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "barWidth": 0.9,
+    "groupWidth": 0.7,
+    "tooltip": {
+     "mode": "multi"
+    }
+   },
+   "fieldConfig": {
+    "defaults": {},
+    "overrides": []
+   }
+  },
+  {
+   "id": 6,
+   "type": "table",
+   "title": "Log tembakan",
+   "datasource": {
+    "uid": "football-postgres"
+   },
+   "gridPos": {
+    "x": 8,
+    "y": 21,
+    "w": 16,
+    "h": 8
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "uid": "football-postgres"
+     },
+     "format": "table",
+     "rawQuery": true,
+     "editorMode": "code",
+     "rawSql": "SELECT s.minute AS \"Menit\", t.team_name AS \"Tim\", COALESCE(p.player_name,'-') AS \"Pemain\",\n       ROUND(s.xg,3) AS \"xG\", s.outcome AS \"Hasil\", s.body_part AS \"Bagian tubuh\"\nFROM fact_shot s\nJOIN dim_team t ON t.team_id = s.team_id\nLEFT JOIN dim_player p ON p.player_id = s.player_id\nWHERE s.match_id = $match\nORDER BY s.minute DESC"
+    }
+   ],
+   "options": {},
+   "fieldConfig": {
+    "defaults": {},
+    "overrides": []
+   }
+  },
+  {
+   "id": 7,
+   "type": "timeseries",
+   "title": "Event masuk ke database per menit",
+   "datasource": {
+    "uid": "football-postgres"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 29,
+    "w": 12,
+    "h": 7
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "uid": "football-postgres"
+     },
+     "format": "time_series",
+     "rawQuery": true,
+     "editorMode": "code",
+     "rawSql": "SELECT date_trunc('minute', ingested_at) AS time, count(*) AS \"event masuk\"\nFROM fact_event\nWHERE $__timeFilter(ingested_at)\nGROUP BY 1 ORDER BY 1"
+    }
+   ],
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {
+      "drawStyle": "bars",
+      "fillOpacity": 60
+     }
+    },
+    "overrides": []
+   },
+   "description": "Throughput pipeline berdasarkan waktu masuk ke fact_event (ingested_at)."
+  },
+  {
+   "id": 8,
+   "type": "timeseries",
+   "title": "Latensi end-to-end p95 (detik)",
+   "datasource": {
+    "uid": "football-postgres"
+   },
+   "gridPos": {
+    "x": 12,
+    "y": 29,
+    "w": 12,
+    "h": 7
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "uid": "football-postgres"
+     },
+     "format": "time_series",
+     "rawQuery": true,
+     "editorMode": "code",
+     "rawSql": "SELECT to_timestamp(floor(extract(epoch from ingested_at)/5)*5) AS time,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY extract(epoch from (ingested_at - event_time))) AS \"p95 latensi (detik)\"\nFROM fact_event\nWHERE $__timeFilter(ingested_at) AND event_time IS NOT NULL\nGROUP BY 1 ORDER BY 1"
+    }
+   ],
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s",
+     "custom": {
+      "lineWidth": 2,
+      "showPoints": "auto"
+     },
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "green",
+        "value": null
+       },
+       {
+        "color": "red",
+        "value": 5
+       }
+      ]
+     }
+    },
+    "overrides": []
+   },
+   "description": "ingested_at dikurangi event_time. HANYA valid pada mode replay 'live' (di backfill, event_time adalah jam virtual). Target: di bawah 5 detik."
+  },
+  {
+   "id": 13,
+   "type": "table",
+   "title": "Klasemen sementara (dari pertandingan yang sudah selesai diproses)",
+   "datasource": {
+    "uid": "football-postgres"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 36,
+    "w": 24,
+    "h": 11
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "uid": "football-postgres"
+     },
+     "format": "table",
+     "rawQuery": true,
+     "editorMode": "code",
+     "rawSql": "WITH finished AS (\n  SELECT e.match_id\n  FROM fact_event e JOIN dim_event_type t ON t.event_type_id = e.event_type_id\n  WHERE t.event_type = 'Half End' AND e.period = 2\n  GROUP BY e.match_id\n), g AS (\n  SELECT w.match_id, w.team_id, COALESCE(SUM(w.goals), 0) AS gf\n  FROM fact_match_window w JOIN finished f ON f.match_id = w.match_id\n  GROUP BY w.match_id, w.team_id\n), mm AS (\n  SELECT a.team_id, a.gf, b.gf AS ga,\n         CASE WHEN a.gf > b.gf THEN 3 WHEN a.gf = b.gf THEN 1 ELSE 0 END AS pts\n  FROM g a JOIN g b ON b.match_id = a.match_id AND b.team_id <> a.team_id\n)\nSELECT RANK() OVER (ORDER BY SUM(mm.pts) DESC, SUM(mm.gf - mm.ga) DESC, SUM(mm.gf) DESC) AS \"Pos\",\n       t.team_name AS \"Tim\",\n       COUNT(*) AS \"Main\",\n       COUNT(*) FILTER (WHERE mm.gf > mm.ga) AS \"M\",\n       COUNT(*) FILTER (WHERE mm.gf = mm.ga) AS \"S\",\n       COUNT(*) FILTER (WHERE mm.gf < mm.ga) AS \"K\",\n       SUM(mm.gf) AS \"GM\", SUM(mm.ga) AS \"GK\", SUM(mm.gf - mm.ga) AS \"SG\", SUM(mm.pts) AS \"Poin\"\nFROM mm JOIN dim_team t ON t.team_id = mm.team_id\nGROUP BY t.team_name\nORDER BY 1, 2"
+    }
+   ],
+   "options": {
+    "showHeader": true
+   },
+   "fieldConfig": {
+    "defaults": {},
+    "overrides": []
+   },
+   "description": "Dihitung dari gol hasil pipeline pada pertandingan yang berstatus SELESAI (event Half End periode 2). Hanya mencakup pertandingan yang sudah dimuat, bukan seluruh musim; bukan klasemen resmi."
+  }
+ ]
+}

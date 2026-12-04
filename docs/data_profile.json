@@ -1,0 +1,112 @@
+{
+  "kompetisi": {
+    "competition_id": 2,
+    "season_id": 27
+  },
+  "jumlah_file_event": 380,
+  "jumlah_file_lineup": 380,
+  "jumlah_pertandingan_metadata": 380,
+  "ukuran_events_mb": 1076.9,
+  "total_event": 1313773,
+  "event_per_pertandingan": {
+    "rata2": 3457.3,
+    "min": 2670,
+    "max": 4264,
+    "median": 3454.0
+  },
+  "jumlah_tipe_event": 33,
+  "duplikat_event_id": 0,
+  "periode": {
+    "1": 664826,
+    "2": 648947
+  },
+  "kehadiran_field_level_atas_persen": {
+    "id": 100.0,
+    "index": 100.0,
+    "period": 100.0,
+    "timestamp": 100.0,
+    "minute": 100.0,
+    "second": 100.0,
+    "type": 100.0,
+    "possession": 100.0,
+    "possession_team": 100.0,
+    "play_pattern": 100.0,
+    "team": 100.0,
+    "player": 99.64,
+    "position": 99.64,
+    "location": 99.39,
+    "related_events": 95.81,
+    "duration": 74.1,
+    "pass": 28.06,
+    "under_pressure": 21.29,
+    "carry": 21.08,
+    "ball_receipt": 4.41,
+    "counterpress": 3.22,
+    "duel": 2.46,
+    "clearance": 1.65,
+    "off_camera": 1.41,
+    "dribble": 1.04,
+    "out": 0.93,
+    "goalkeeper": 0.9,
+    "shot": 0.75,
+    "interception": 0.68,
+    "foul_won": 0.29,
+    "ball_recovery": 0.26,
+    "foul_committed": 0.22,
+    "substitution": 0.16,
+    "tactics": 0.11,
+    "block": 0.06,
+    "miscontrol": 0.04,
+    "50_50": 0.04,
+    "bad_behaviour": 0.01,
+    "injury_stoppage": 0.01,
+    "half_start": 0.0,
+    "player_off": 0.0
+  },
+  "persen_event_tanpa_player": 0.36,
+  "persen_event_tanpa_location": 0.61,
+  "event_under_pressure": 279690,
+  "umpan": {
+    "total": 368619,
+    "sukses_tanpa_field_outcome": 282379,
+    "pass_accuracy_persen": 76.6,
+    "outcome": {
+      "(tanpa field outcome = sukses)": 282379,
+      "Incomplete": 75035,
+      "Out": 7503,
+      "Pass Offside": 1381,
+      "Injury Clearance": 360,
+      "Unknown": 1961
+    }
+  },
+  "tembakan": {
+    "total": 9908,
+    "gol": 988,
+    "gol_bunuh_diri_own_goal_for": 38,
+    "gol_total_shot_plus_own_goal": 1026,
+    "on_target_menurut_aturan": 3220,
+    "aturan_on_target": [
+      "Goal",
+      "Saved",
+      "Saved to Post"
+    ],
+    "xg_total": 971.381,
+    "xg_kosong": 0,
+    "dengan_freeze_frame": 9835,
+    "outcome": {
+      "Off T": 3197,
+      "Blocked": 2880,
+      "Goal": 988,
+      "Saved": 2209,
+      "Wayward": 396,
+      "Post": 170,
+      "Saved Off Target": 45,
+      "Saved to Post": 23
+    }
+  },
+  "validasi_gol": {
+    "pertandingan_gol_tidak_cocok_dengan_skor_resmi": 0,
+    "contoh": [],
+    "catatan": "gol = Shot outcome Goal + event Own Goal For; hasil yang diharapkan: 0 pertandingan tidak cocok"
+  }
+}

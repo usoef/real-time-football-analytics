@@ -1,0 +1,246 @@
+# Football Match Analytics (Streaming)
+# Profil:
+#   (default)  : kafka, kafka-init, kafka-ui, postgres, minio, minio-init, grafana
+#   ingest     : nifi
+#   stream     : flink-jobmanager, flink-taskmanager
+# Contoh:
+#   docker compose up -d                               # inti (cukup untuk Mentoring 1)
+#   docker compose --profile ingest --profile stream up -d --build
+
+name: football-streaming
+
+x-restart: &restart
+  restart: unless-stopped
+
+services:
+  # ---------------------------------------------------------------- Kafka (KRaft)
+  kafka:
+    image: apache/kafka:3.8.0
+    container_name: kafka
+    <<: *restart
+    ports:
+      - "29092:29092"   # akses dari luar container
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://${KAFKA_EXTERNAL_HOST:-localhost}:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_HEAP_OPTS: "-Xms512m -Xmx512m"
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 20s
+
+  kafka-init:
+    image: apache/kafka:3.8.0
+    container_name: kafka-init
+    depends_on:
+      kafka:
+        condition: service_healthy
+    restart: "no"
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        set -e
+        T=/opt/kafka/bin/kafka-topics.sh
+        B=kafka:9092
+        $$T --bootstrap-server $$B --create --if-not-exists --topic match_events --partitions 3 --replication-factor 1
+        $$T --bootstrap-server $$B --create --if-not-exists --topic match_meta   --partitions 1 --replication-factor 1
+        $$T --bootstrap-server $$B --create --if-not-exists --topic events_dlq   --partitions 1 --replication-factor 1
+        $$T --bootstrap-server $$B --list
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:v0.7.2
+    container_name: kafka-ui
+    <<: *restart
+    depends_on:
+      kafka:
+        condition: service_healthy
+    ports:
+      - "8085:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+
+  # ---------------------------------------------------------------- PostgreSQL
+  postgres:
+    image: postgres:16
+    container_name: postgres
+    <<: *restart
+    command: ["postgres", "-c", "shared_buffers=512MB", "-c", "max_wal_size=2GB"]
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./sql:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # ---------------------------------------------------------------- Object storage (S3-compatible)
+  # Catatan: image resmi minio/minio sudah ditarik dari Docker Hub. Dipakai fork komunitas
+  # pgsty/silo yang kompatibel S3 dan memakai variabel MINIO_ROOT_* yang sama.
+  # Nama service tetap "minio" agar endpoint http://minio:9000 tidak berubah.
+  minio:
+    image: pgsty/silo:latest
+    container_name: minio
+    <<: *restart
+    command: server /data --console-address ":9001"
+    ports:
+      - "19000:9000"   # S3 API
+      - "19001:9001"   # Console
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+    volumes:
+      - minio_data:/data
+
+  minio-init:
+    image: amazon/aws-cli:latest
+    container_name: minio-init
+    depends_on:
+      - minio
+    restart: "no"
+    environment:
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+      AWS_DEFAULT_REGION: us-east-1
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        EP="--endpoint-url http://minio:9000"
+        for i in $$(seq 1 30); do
+          aws $$EP s3 ls >/dev/null 2>&1 && break
+          echo "menunggu object storage ($$i)..."; sleep 2
+        done
+        for b in raw clean flink-checkpoints; do
+          aws $$EP s3api head-bucket --bucket $$b 2>/dev/null || aws $$EP s3 mb s3://$$b
+        done
+        aws $$EP s3 ls
+
+  # ---------------------------------------------------------------- Grafana (dashboard)
+  grafana:
+    image: grafana/grafana:11.2.0
+    container_name: grafana
+    <<: *restart
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      # untuk datasource provisioning
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3000/api/health | grep -q ok"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  # ---------------------------------------------------------------- NiFi (profil: ingest)
+  nifi:
+    image: apache/nifi:1.28.0
+    container_name: nifi
+    profiles: ["ingest"]
+    <<: *restart
+    ports:
+      - "8080:8080"
+    environment:
+      NIFI_WEB_HTTP_PORT: 8080
+      NIFI_JVM_HEAP_INIT: 1g
+      NIFI_JVM_HEAP_MAX: 1g
+    volumes:
+      - nifi_data:/opt/nifi/nifi-current/conf
+      - ./data/statsbomb:/data/statsbomb:ro   # taruh file JSON StatsBomb di sini
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/nifi/ >/dev/null || exit 1"]
+      interval: 20s
+      timeout: 10s
+      retries: 15
+      start_period: 60s
+
+  # ---------------------------------------------------------------- Flink (profil: stream)
+  flink-jobmanager:
+    build: ./flink
+    image: football-flink:1.18
+    container_name: flink-jobmanager
+    profiles: ["stream"]
+    <<: *restart
+    command: jobmanager
+    ports:
+      - "8081:8081"
+    environment:
+      FLINK_PROPERTIES: |
+        jobmanager.rpc.address: flink-jobmanager
+        state.checkpoints.dir: s3://flink-checkpoints/checkpoints
+        state.backend: rocksdb
+        execution.checkpointing.interval: 10s
+        s3.endpoint: http://minio:9000
+        s3.path.style.access: true
+        s3.access-key: ${MINIO_ROOT_USER}
+        s3.secret-key: ${MINIO_ROOT_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    depends_on:
+      kafka:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    volumes:
+      - ./flink_jobs:/opt/flink/jobs:ro
+
+  flink-taskmanager:
+    image: football-flink:1.18
+    container_name: flink-taskmanager
+    profiles: ["stream"]
+    <<: *restart
+    command: taskmanager
+    depends_on:
+      - flink-jobmanager
+    environment:
+      FLINK_PROPERTIES: |
+        jobmanager.rpc.address: flink-jobmanager
+        taskmanager.numberOfTaskSlots: 6
+        taskmanager.memory.process.size: 3072m
+        s3.endpoint: http://minio:9000
+        s3.path.style.access: true
+        s3.access-key: ${MINIO_ROOT_USER}
+        s3.secret-key: ${MINIO_ROOT_PASSWORD}
+    volumes:
+      - ./flink_jobs:/opt/flink/jobs:ro
+
+volumes:
+  kafka_data:
+  postgres_data:
+  minio_data:
+  nifi_data:
+  grafana_data:

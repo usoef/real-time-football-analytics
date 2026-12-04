@@ -1,0 +1,36 @@
+{
+ "run_id": "run-20261129-091648",
+ "args": {
+  "bootstrap": "localhost:29092",
+  "data_dir": "D:\\usoef\\dibimbing\\final_project\\football-streaming\\data\\statsbomb",
+  "competition": 2,
+  "season": 27,
+  "topic": "match_events",
+  "meta_topic": "match_meta",
+  "matches": null,
+  "limit": 20,
+  "skip": 60,
+  "mode": "backfill",
+  "speed": 60.0,
+  "concurrency": 10,
+  "dup_rate": 0.0,
+  "bad_rate": 0.0,
+  "late_rate": 0.0,
+  "late_max_events": 200,
+  "meta_only": false,
+  "seed": 42,
+  "run_id": null,
+  "dry_run": false,
+  "dump_jsonl": null,
+  "log_dir": "D:\\usoef\\dibimbing\\final_project\\football-streaming\\logs"
+ },
+ "stats": {
+  "meta_sent": 20,
+  "events_sent": 67664
+ },
+ "injected": {
+  "duplicate": [],
+  "late": [],
+  "bad": []
+ }
+}
