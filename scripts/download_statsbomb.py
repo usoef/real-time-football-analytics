@@ -1,16 +1,16 @@
 """
-Unduh sebagian StatsBomb Open Data (hanya yang dibutuhkan, bukan seluruh repo).
+Download the parts of StatsBomb Open Data this project needs (not the whole repo).
 
-Contoh:
-    python scripts/download_statsbomb.py --list                         # lihat kompetisi yang tersedia
-    python scripts/download_statsbomb.py --competition 2 --season 27 --limit 3   # uji 3 pertandingan
-    python scripts/download_statsbomb.py --competition 2 --season 27             # semua pertandingan
+Usage:
+  python scripts/download_statsbomb.py --list
+  python scripts/download_statsbomb.py --competition 2 --season 27 --limit 3
+  python scripts/download_statsbomb.py --competition 2 --season 27
 
-Hasil disimpan di data/statsbomb/ (folder ini sudah di-.gitignore dan di-mount ke NiFi).
-Hanya memakai library standar Python, jadi tidak perlu pip install.
+Files go to data/statsbomb/, which is git-ignored. Existing files are skipped, so the
+script can be re-run safely. Standard library only.
 
-Sumber: https://github.com/statsbomb/open-data
-Wajib: cantumkan StatsBomb sebagai sumber data (lihat LICENSE/user agreement di repo tersebut).
+Source: https://github.com/hudl/open-data (formerly statsbomb/open-data; the old URL redirects).
+If you publish anything based on this data, credit StatsBomb and use their logo.
 """
 import argparse
 import json
@@ -36,11 +36,11 @@ def fetch(rel_path: str, retries: int = 3) -> bytes:
         except (urllib.error.URLError, TimeoutError) as e:
             last = e
             time.sleep(2 * attempt)
-    raise RuntimeError(f"Gagal mengunduh {url}: {last}")
+    raise RuntimeError(f"Failed to download {url}: {last}")
 
 
 def save(rel_path: str, force: bool = False) -> bool:
-    """Simpan file jika belum ada. Return True kalau baru diunduh."""
+    """Save a file unless it already exists. Returns True if it was downloaded."""
     dest = OUT / rel_path
     if dest.exists() and dest.stat().st_size > 0 and not force:
         return False
@@ -50,43 +50,43 @@ def save(rel_path: str, force: bool = False) -> bool:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Unduh StatsBomb Open Data (subset)")
-    ap.add_argument("--list", action="store_true", help="tampilkan daftar kompetisi/musim lalu keluar")
+    ap = argparse.ArgumentParser(description="Download a subset of StatsBomb Open Data")
+    ap.add_argument("--list", action="store_true", help="list available competitions and seasons, then exit")
     ap.add_argument("--competition", type=int, help="competition_id")
     ap.add_argument("--season", type=int, help="season_id")
-    ap.add_argument("--limit", type=int, default=None, help="batasi jumlah pertandingan (untuk uji coba)")
-    ap.add_argument("--delay", type=float, default=0.3, help="jeda antar unduhan (detik)")
-    ap.add_argument("--no-lineups", action="store_true", help="lewati file lineups")
+    ap.add_argument("--limit", type=int, default=None, help="only the first N matches, for a quick test")
+    ap.add_argument("--delay", type=float, default=0.3, help="pause between downloads in seconds")
+    ap.add_argument("--no-lineups", action="store_true", help="skip lineup files")
     args = ap.parse_args()
 
     save("competitions.json", force=True)
     comps = json.loads((OUT / "competitions.json").read_text(encoding="utf-8"))
 
     if args.list:
-        print(f"{'comp_id':>7} {'season_id':>9}  kompetisi / musim")
+        print(f"{'comp_id':>7} {'season_id':>9}  competition / season")
         for c in sorted(comps, key=lambda x: (x["competition_name"], x["season_name"])):
             print(f"{c['competition_id']:>7} {c['season_id']:>9}  "
                   f"{c['country_name']} | {c['competition_name']} | {c['season_name']}")
         return 0
 
     if args.competition is None or args.season is None:
-        ap.error("--competition dan --season wajib diisi (atau pakai --list)")
+        ap.error("--competition and --season are required (or use --list)")
 
     match_ = [c for c in comps if c["competition_id"] == args.competition and c["season_id"] == args.season]
     if not match_:
-        print("Kombinasi competition/season tidak ada di open data. Jalankan dengan --list.")
+        print("That competition/season is not in the open data. Run with --list.")
         return 1
     c = match_[0]
-    print(f"Kompetisi: {c['country_name']} | {c['competition_name']} | {c['season_name']}")
+    print(f"Competition: {c['country_name']} | {c['competition_name']} | {c['season_name']}")
 
     matches_rel = f"matches/{args.competition}/{args.season}.json"
     save(matches_rel, force=True)
     matches = json.loads((OUT / matches_rel).read_text(encoding="utf-8"))
-    print(f"Jumlah pertandingan di metadata: {len(matches)}")
+    print(f"Matches in metadata: {len(matches)}")
 
     if args.limit:
         matches = matches[: args.limit]
-        print(f"Dibatasi ke {len(matches)} pertandingan (--limit)")
+        print(f"Limited to {len(matches)} matches (--limit)")
 
     new = skipped = 0
     for i, m in enumerate(matches, 1):
@@ -102,10 +102,10 @@ def main() -> int:
             except RuntimeError as e:
                 print(f"  ! {e}")
         if i % 10 == 0 or i == len(matches):
-            print(f"  {i}/{len(matches)} pertandingan diproses (baru: {new}, sudah ada: {skipped})")
+            print(f"  {i}/{len(matches)} matches processed (new files: {new}, already present: {skipped})")
 
     total = sum(f.stat().st_size for f in OUT.rglob("*.json"))
-    print(f"Selesai. Folder: {OUT}  | total ukuran: {total / 1024 / 1024:.1f} MB")
+    print(f"Done. Folder: {OUT} | total size: {total / 1024 / 1024:.1f} MB")
     return 0
 
 

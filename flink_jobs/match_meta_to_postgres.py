@@ -1,12 +1,11 @@
 """
-Job Flink 3: Kafka (match_meta) -> dim_match + dim_competition (upsert).
+Flink job 3: Kafka (match_meta) -> dim_match and dim_competition (upsert).
 
-Metadata pertandingan dikirim producer ke topic match_meta (satu pesan per pertandingan).
-Struktur payload mengikuti file StatsBomb matches/<competition_id>/<season_id>.json:
-  competition.{competition_id, competition_name, country_name}, season.{season_id, season_name},
-  home_team.{home_team_id}, away_team.{away_team_id}, home_score, away_score
+The producer sends one metadata message per match to match_meta. The payload follows the
+StatsBomb matches/<competition_id>/<season_id>.json files: competition, season, home_team,
+away_team, scores, match_week, kick_off and stadium.
 
-Jalankan:
+Run:
   docker exec flink-jobmanager flink run -d -py /opt/flink/jobs/match_meta_to_postgres.py
 """
 import os

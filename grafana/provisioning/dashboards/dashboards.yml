@@ -6,4 +6,4 @@ providers:
     disableDeletion: false
     updateIntervalSeconds: 30
     options:
-      path: /etc/grafana/provisioning/dashboards   # taruh file dashboard .json di folder ini
+      path: /etc/grafana/provisioning/dashboards   # dashboard JSON files go in this folder

@@ -1,13 +1,13 @@
 """
-Smoke test Flink <-> Kafka (mode batch, selesai sendiri).
+Smoke test for Flink and Kafka (batch mode, finishes on its own).
 
-Membaca seluruh isi topic match_events (sampai offset terakhir saat job mulai) sebagai teks mentah,
-lalu memeriksa isinya dengan fungsi JSON bawaan Flink SQL. Tujuannya hanya memastikan:
-  1. image Flink + PyFlink + connector Kafka bekerja,
-  2. Flink di dalam Docker bisa menjangkau Kafka (kafka:9092),
-  3. amplop pesan bisa di-parse.
+Reads everything currently in match_events as raw text and inspects it with Flink's JSON
+functions. It only checks that:
+  1. the Flink image, PyFlink and the Kafka connector work,
+  2. Flink inside Docker can reach Kafka (kafka:9092),
+  3. the message envelope can be parsed.
 
-Jalankan:
+Run:
   docker exec flink-jobmanager flink run -py /opt/flink/jobs/smoke_test.py
 """
 from pyflink.table import EnvironmentSettings, TableEnvironment
@@ -16,8 +16,8 @@ from pyflink.table import EnvironmentSettings, TableEnvironment
 def main():
     t_env = TableEnvironment.create(EnvironmentSettings.in_batch_mode())
 
-    # format 'raw': satu pesan = satu string. Pesan rusak tidak membuat job gagal,
-    # nanti dipakai untuk memisahkan event valid dan invalid (DLQ).
+    # 'raw' format: one message = one string, so a broken message does not fail the job.
+    # The real jobs use the same trick to split valid events from bad ones (DLQ).
     t_env.execute_sql("""
         CREATE TABLE raw_events (
             `value` STRING
@@ -32,22 +32,22 @@ def main():
         )
     """)
 
-    print("\n=== Ringkasan isi topic match_events ===")
+    print("\n=== match_events summary ===")
     t_env.execute_sql("""
         SELECT
-            COUNT(*)                                          AS total_pesan,
-            COUNT(JSON_VALUE(`value`, '$.payload.id'))        AS pesan_dengan_event_id,
-            COUNT(DISTINCT JSON_VALUE(`value`, '$.payload.id')) AS event_id_unik,
-            COUNT(DISTINCT JSON_VALUE(`value`, '$.match_id')) AS jumlah_pertandingan
+            COUNT(*)                                            AS total_messages,
+            COUNT(JSON_VALUE(`value`, '$.payload.id'))          AS with_event_id,
+            COUNT(DISTINCT JSON_VALUE(`value`, '$.payload.id')) AS distinct_event_ids,
+            COUNT(DISTINCT JSON_VALUE(`value`, '$.match_id'))   AS matches
         FROM raw_events
     """).print()
 
-    print("\n=== 5 tipe event terbanyak ===")
+    print("\n=== Top 5 event types ===")
     t_env.execute_sql("""
-        SELECT JSON_VALUE(`value`, '$.payload.type.name') AS tipe_event, COUNT(*) AS jumlah
+        SELECT JSON_VALUE(`value`, '$.payload.type.name') AS event_type, COUNT(*) AS total
         FROM raw_events
         GROUP BY JSON_VALUE(`value`, '$.payload.type.name')
-        ORDER BY jumlah DESC
+        ORDER BY total DESC
         LIMIT 5
     """).print()
 

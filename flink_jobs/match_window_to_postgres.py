@@ -1,20 +1,20 @@
 """
-Job Flink 2: Kafka (match_events) -> dedup -> agregasi per pertandingan, per tim, per menit -> fact_match_window.
+Flink job 2: Kafka (match_events) -> dedup -> per match, team and minute aggregates -> fact_match_window.
 
-Metrik per (match_id, team_id, window_start = menit pertandingan):
+Measures per (match_id, team_id, window_start = match minute):
   shots, xg_sum, passes, passes_completed, goals, shots_on_target,
   pressures, ball_recoveries, fouls_committed, possession_events
 
-Catatan desain:
-  * Agregasi berbasis KEY (match, tim, menit), bukan window waktu Flink. Alasannya: jam pertandingan
-    (menit ke-N) berbeda dengan jam replay (event_time), dan tiap gelombang pertandingan mulai dari menit 0 lagi.
-    Dengan agregasi per key, event yang datang terlambat/tidak berurutan tetap masuk ke menit yang benar
-    (hasil di-upsert), tanpa dibuang oleh watermark.
-  * Dedup event_id dilakukan SEBELUM agregasi supaya event duplikat tidak terhitung dua kali.
-  * Mini-batch dipakai agar update ke Postgres tidak terlalu sering.
-  * Event rusak hanya difilter di sini; pengarantinaan (DLQ) dilakukan job 1.
+Design notes:
+  * The aggregation is keyed (match, team, minute), not a Flink time window. The match minute
+    is not the replay clock (event_time), and every wave of matches restarts at minute 0, so a
+    watermark would drop later waves as late. With a keyed aggregate, late or out-of-order
+    events still land in the right minute because the result is upserted.
+  * Events are deduplicated on event_id before aggregating, so duplicates are not counted twice.
+  * Mini-batching keeps the number of updates sent to Postgres down.
+  * Bad events are only filtered here. Quarantining them (DLQ) is job 1's work.
 
-Jalankan:
+Run:
   docker exec flink-jobmanager flink run -d -py /opt/flink/jobs/match_window_to_postgres.py
 """
 import os
@@ -26,9 +26,9 @@ PG_HOST = os.environ.get("PG_HOST", "postgres")
 PG_DB = os.environ["POSTGRES_DB"]
 PG_USER = os.environ["POSTGRES_USER"]
 PG_PASSWORD = os.environ["POSTGRES_PASSWORD"]
-JDBC_URL = f"jdbc:postgresql://{PG_HOST}:5432/{PG_DB}?stringtype=unspecified&reWriteBatchedInserts=true"
+JDBC_URL = f"jdbc:postgresql://{PG_HOST}:5432/{PG_DB}?stringtype=unspecified"
 
-# Tipe event non-permainan: tidak dihitung untuk possession
+# Non-play event types, excluded from possession
 NON_PLAY = "'Starting XI','Half Start','Half End','Tactical Shift','Substitution','Player Off','Player On','Injury Stoppage','Referee Ball-Drop'"
 
 
@@ -57,7 +57,7 @@ def main():
         )
     """)
 
-    # parse field yang dibutuhkan saja
+    # parse only the fields we need
     t_env.execute_sql("""
         CREATE TEMPORARY VIEW parsed AS
         SELECT
@@ -78,7 +78,7 @@ def main():
         FROM raw_events
     """)
 
-    # dedup keep-first berdasarkan event_id, hanya event valid
+    # keep the first event per event_id, valid events only
     t_env.execute_sql("""
         CREATE TEMPORARY VIEW deduped AS
         SELECT match_id, minute_v, type_name, team_id, poss_team_id, outcome, xg
@@ -125,7 +125,7 @@ def main():
                CAST(SUM(fouls_committed) AS INT),
                CAST(SUM(possession_events) AS INT)
         FROM (
-            -- aksi oleh tim yang melakukan event
+            -- actions, credited to the team performing the event
             SELECT match_id, team_id, minute_v AS bucket,
                    CASE WHEN type_name = 'Shot' THEN 1 ELSE 0 END AS shots,
                    CASE WHEN type_name = 'Shot' THEN COALESCE(xg, CAST(0 AS DECIMAL(10,4)))
@@ -143,7 +143,7 @@ def main():
             FROM deduped
             WHERE team_id IS NOT NULL
             UNION ALL
-            -- penguasaan bola: dikreditkan ke tim yang sedang memegang bola
+            -- possession, credited to the team holding the ball
             SELECT match_id, poss_team_id AS team_id, minute_v AS bucket,
                    0, CAST(0 AS DECIMAL(10,4)), 0, 0, 0, 0, 0, 0, 0, 1
             FROM deduped

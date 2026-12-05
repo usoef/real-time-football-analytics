@@ -1,14 +1,15 @@
 """
-Profiling seluruh event StatsBomb yang sudah diunduh -> angka untuk slide Data Understanding.
+Profile all downloaded StatsBomb event files.
 
-Jalankan:  python scripts/profile_statsbomb.py
-Opsi:      --competition 2 --season 27  --data-dir data/statsbomb
+Usage:   python scripts/profile_statsbomb.py
+Options: --competition 2 --season 27 --data-dir data/statsbomb
 
 Output:
-  - ringkasan di terminal
-  - docs/data_profile.json            (semua angka)
-  - docs/event_type_distribution.csv  (distribusi tipe event)
-Memproses satu file per waktu, jadi hemat memori. Estimasi waktu: beberapa menit untuk ~1 GB.
+  - summary in the terminal
+  - docs/data_profile.json            all figures
+  - docs/event_type_distribution.csv  event type counts
+
+Reads one file at a time, so memory use stays low. Takes a few minutes for ~1 GB.
 """
 import argparse
 import csv
@@ -19,7 +20,8 @@ from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-ON_TARGET = {"Goal", "Saved", "Saved to Post"}  # verifikasi dengan daftar outcome tembakan di output
+ON_TARGET = {"Goal", "Saved", "Saved to Post"}  # compare with the shot outcome list in the output
+NO_OUTCOME = "(no outcome field = completed)"
 
 
 def pct(a, b):
@@ -38,7 +40,7 @@ def main() -> int:
     events_dir = data / "events"
     files = sorted(events_dir.glob("*.json"))
     if not files:
-        sys.exit(f"Tidak ada file event di {events_dir}")
+        sys.exit(f"No event files in {events_dir}")
 
     matches_path = data / "matches" / str(args.competition) / f"{args.season}.json"
     matches = {}
@@ -84,16 +86,16 @@ def main() -> int:
                 under_pressure += 1
             if t == "Pass":
                 passes += 1
-                pass_outcomes[(e.get("pass", {}).get("outcome") or {}).get("name", "(tanpa field outcome = sukses)")] += 1
+                pass_outcomes[(e.get("pass", {}).get("outcome") or {}).get("name", NO_OUTCOME)] += 1
             elif t == "Own Goal For":
-                # gol bunuh diri dikreditkan ke tim yang diuntungkan (event 'Own Goal For');
-                # 'Own Goal Against' (tim pelaku) tidak dihitung agar tidak terhitung dua kali
+                # Own goals are credited to the team that benefits ('Own Goal For').
+                # 'Own Goal Against' is ignored so a goal is not counted twice.
                 own_goals += 1
                 match_goals += 1
             elif t == "Shot":
                 shots += 1
                 s = e.get("shot", {})
-                name = (s.get("outcome") or {}).get("name", "(kosong)")
+                name = (s.get("outcome") or {}).get("name", "(missing)")
                 shot_outcomes[name] += 1
                 xg = s.get("statsbomb_xg")
                 if xg is None:
@@ -113,56 +115,56 @@ def main() -> int:
                 mismatch_goal_matches += 1
                 if len(goal_mismatch_detail) < 5:
                     goal_mismatch_detail.append(
-                        {"match_id": m["match_id"], "skor_resmi": m["home_score"] + m["away_score"], "gol_dari_shot": match_goals}
+                        {"match_id": m["match_id"], "official_goals": m["home_score"] + m["away_score"], "goals_from_events": match_goals}
                     )
         if i % 50 == 0 or i == len(files):
-            print(f"  {i}/{len(files)} file diproses, {n_events:,} event")
+            print(f"  {i}/{len(files)} files processed, {n_events:,} events")
 
     lineups = len(list((data / "lineups").glob("*.json"))) if (data / "lineups").exists() else 0
-    pass_ok = pass_outcomes.get("(tanpa field outcome = sukses)", 0)
+    pass_ok = pass_outcomes.get(NO_OUTCOME, 0)
 
     profile = {
-        "kompetisi": {"competition_id": args.competition, "season_id": args.season},
-        "jumlah_file_event": len(files),
-        "jumlah_file_lineup": lineups,
-        "jumlah_pertandingan_metadata": len(matches),
-        "ukuran_events_mb": round(bytes_total / 1024 / 1024, 1),
-        "total_event": n_events,
-        "event_per_pertandingan": {
-            "rata2": round(statistics.mean(per_match), 1),
+        "competition": {"competition_id": args.competition, "season_id": args.season},
+        "event_files": len(files),
+        "lineup_files": lineups,
+        "matches_in_metadata": len(matches),
+        "events_size_mb": round(bytes_total / 1024 / 1024, 1),
+        "total_events": n_events,
+        "events_per_match": {
+            "mean": round(statistics.mean(per_match), 1),
             "min": min(per_match),
             "max": max(per_match),
             "median": statistics.median(per_match),
         },
-        "jumlah_tipe_event": len(type_counts),
-        "duplikat_event_id": dup_ids,
-        "periode": {str(k): v for k, v in sorted(period_counts.items(), key=lambda x: str(x[0]))},
-        "kehadiran_field_level_atas_persen": {k: pct(v, n_events) for k, v in sorted(key_presence.items(), key=lambda x: -x[1])},
-        "persen_event_tanpa_player": round(100 - pct(key_presence["player"], n_events), 2),
-        "persen_event_tanpa_location": round(100 - pct(key_presence["location"], n_events), 2),
-        "event_under_pressure": under_pressure,
-        "umpan": {
+        "event_types": len(type_counts),
+        "duplicate_event_ids": dup_ids,
+        "periods": {str(k): v for k, v in sorted(period_counts.items(), key=lambda x: str(x[0]))},
+        "top_level_field_presence_pct": {k: pct(v, n_events) for k, v in sorted(key_presence.items(), key=lambda x: -x[1])},
+        "pct_events_without_player": round(100 - pct(key_presence["player"], n_events), 2),
+        "pct_events_without_location": round(100 - pct(key_presence["location"], n_events), 2),
+        "events_under_pressure": under_pressure,
+        "passes": {
             "total": passes,
-            "sukses_tanpa_field_outcome": pass_ok,
-            "pass_accuracy_persen": pct(pass_ok, passes),
-            "outcome": dict(pass_outcomes),
+            "completed": pass_ok,
+            "completion_pct": pct(pass_ok, passes),
+            "outcomes": dict(pass_outcomes),
         },
-        "tembakan": {
+        "shots": {
             "total": shots,
-            "gol": goals,
-            "gol_bunuh_diri_own_goal_for": own_goals,
-            "gol_total_shot_plus_own_goal": goals + own_goals,
-            "on_target_menurut_aturan": on_target,
-            "aturan_on_target": sorted(ON_TARGET),
+            "goals": goals,
+            "own_goals_for": own_goals,
+            "goals_total": goals + own_goals,
+            "on_target": on_target,
+            "on_target_rule": sorted(ON_TARGET),
             "xg_total": round(xg_sum, 3),
-            "xg_kosong": xg_missing,
-            "dengan_freeze_frame": freeze_frame_shots,
-            "outcome": dict(shot_outcomes),
+            "xg_missing": xg_missing,
+            "with_freeze_frame": freeze_frame_shots,
+            "outcomes": dict(shot_outcomes),
         },
-        "validasi_gol": {
-            "pertandingan_gol_tidak_cocok_dengan_skor_resmi": mismatch_goal_matches,
-            "contoh": goal_mismatch_detail,
-            "catatan": "gol = Shot outcome Goal + event Own Goal For; hasil yang diharapkan: 0 pertandingan tidak cocok",
+        "goal_check": {
+            "matches_not_matching_official_score": mismatch_goal_matches,
+            "examples": goal_mismatch_detail,
+            "note": "goals = Shot outcome Goal + Own Goal For events; expected mismatches: 0",
         },
     }
 
@@ -175,26 +177,26 @@ def main() -> int:
         for name, n in type_counts.most_common():
             w.writerow([name, n, pct(n, n_events)])
 
-    print("\n===== RINGKASAN =====")
-    print(f"Pertandingan (file event) : {len(files)}  | lineup: {lineups}  | metadata: {len(matches)}")
-    print(f"Total event               : {n_events:,}")
-    e = profile["event_per_pertandingan"]
-    print(f"Event/pertandingan        : rata2 {e['rata2']}  min {e['min']}  max {e['max']}  median {e['median']}")
-    print(f"Ukuran file events        : {profile['ukuran_events_mb']} MB")
-    print(f"Tipe event berbeda        : {len(type_counts)}")
-    print(f"Duplikat event id         : {dup_ids}")
-    print(f"Event tanpa player        : {profile['persen_event_tanpa_player']}%")
-    print(f"Event tanpa location      : {profile['persen_event_tanpa_location']}%")
-    print(f"Event under_pressure      : {under_pressure:,} ({pct(under_pressure, n_events)}%)")
-    print(f"Umpan                     : {passes:,}  sukses {pass_ok:,} ({pct(pass_ok, passes)}%)")
-    print(f"Tembakan                  : {shots:,}  gol {goals:,} + bunuh diri {own_goals:,}  on target {on_target:,}  xG total {xg_sum:,.1f}  xG kosong {xg_missing}")
-    print(f"Outcome tembakan          : {dict(shot_outcomes)}")
-    print(f"Outcome umpan             : {dict(pass_outcomes)}")
-    print(f"Gol tak cocok skor resmi (setelah memasukkan gol bunuh diri): {mismatch_goal_matches} pertandingan {goal_mismatch_detail}")
-    print("\nTop 12 tipe event:")
+    print("\n===== SUMMARY =====")
+    print(f"Matches (event files)   : {len(files)} | lineups: {lineups} | metadata: {len(matches)}")
+    print(f"Total events            : {n_events:,}")
+    e = profile["events_per_match"]
+    print(f"Events per match        : mean {e['mean']}  min {e['min']}  max {e['max']}  median {e['median']}")
+    print(f"Event files size        : {profile['events_size_mb']} MB")
+    print(f"Distinct event types    : {len(type_counts)}")
+    print(f"Duplicate event ids     : {dup_ids}")
+    print(f"Events without player   : {profile['pct_events_without_player']}%")
+    print(f"Events without location : {profile['pct_events_without_location']}%")
+    print(f"Events under pressure   : {under_pressure:,} ({pct(under_pressure, n_events)}%)")
+    print(f"Passes                  : {passes:,} completed {pass_ok:,} ({pct(pass_ok, passes)}%)")
+    print(f"Shots                   : {shots:,} goals {goals:,} + own goals {own_goals:,} on target {on_target:,} xG total {xg_sum:,.1f} xG missing {xg_missing}")
+    print(f"Shot outcomes           : {dict(shot_outcomes)}")
+    print(f"Pass outcomes           : {dict(pass_outcomes)}")
+    print(f"Goals not matching official score (own goals included): {mismatch_goal_matches} matches {goal_mismatch_detail}")
+    print("\nTop 12 event types:")
     for name, n in type_counts.most_common(12):
         print(f"  {name:<24} {n:>9,}  {pct(n, n_events):>5}%")
-    print(f"\nTersimpan: {out / 'data_profile.json'}\n           {out / 'event_type_distribution.csv'}")
+    print(f"\nSaved: {out / 'data_profile.json'}\n       {out / 'event_type_distribution.csv'}")
     return 0
 
 

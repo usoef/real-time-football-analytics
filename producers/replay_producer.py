@@ -1,18 +1,18 @@
 """
-Replay StatsBomb events ke Kafka sebagai simulasi pertandingan live.
+Replay StatsBomb events into Kafka as a simulated live feed.
 
-Konsep:
-  * Pertandingan diputar per "gelombang" (--concurrency, default 10 = satu matchday).
-    Dalam satu gelombang event beberapa pertandingan digabung dan diurutkan menurut jam pertandingan.
-  * Mode live     : mengikuti jam pertandingan, dipercepat --speed kali (default 60x -> 90 menit ~ 1,5 menit).
-  * Mode backfill : tanpa jeda (secepat mungkin), event_time tetap dihitung dengan jam virtual yang sama.
-  * Setiap pesan dibungkus amplop (envelope): match_id, match_date, replay_run_id, event_time, produced_at, payload.
-      event_time  = waktu "seharusnya" event itu terjadi di jam replay (dipakai Flink sebagai event-time/watermark)
-      produced_at = waktu pesan benar-benar dikirim (untuk mengukur latensi di mode live)
-  * Injeksi uji (default mati): --dup-rate duplikat, --bad-rate event rusak (-> DLQ), --late-rate event terlambat.
-    Daftar id yang disuntikkan disimpan di logs/injected_<run_id>.json untuk pembuktian saat uji.
+How it works:
+  * Matches are replayed in waves (--concurrency, default 10, i.e. one matchday).
+    Events of the matches in a wave are merged and ordered by match clock.
+  * live mode: follows the match clock, sped up by --speed (60x turns 90 minutes into ~1.7).
+  * backfill mode: no pacing, same virtual clock for event_time.
+  * Every message is wrapped in an envelope:
+      event_time   when the event "should" happen on the replay clock
+      produced_at  when the message was actually sent (used for latency in live mode)
+  * Optional fault injection for testing: --dup-rate, --bad-rate (goes to the DLQ),
+    --late-rate. Injected IDs are written to logs/injected_<run_id>.json.
 
-Contoh:
+Examples:
   python producers/replay_producer.py --dry-run --limit 20 --mode backfill
   python producers/replay_producer.py --limit 10 --mode backfill
   python producers/replay_producer.py --limit 10 --mode live --speed 60 --dup-rate 0.01 --bad-rate 0.005 --late-rate 0.01
@@ -27,13 +27,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-# Offset awal tiap periode (ms) untuk membuat jam pertandingan menerus
+# Start of each period in ms, so the match clock keeps running across periods
 PERIOD_OFFSET_MS = {1: 0, 2: 45 * 60_000, 3: 90 * 60_000, 4: 105 * 60_000, 5: 120 * 60_000}
-GAP_BETWEEN_WAVES_S = 5.0  # jeda virtual antar gelombang (detik jam replay)
+GAP_BETWEEN_WAVES_S = 5.0  # pause between waves on the replay clock
 
 
 def clock_ms(ev: dict) -> int:
-    """Jam pertandingan (ms sejak kick-off) dari period + timestamp."""
+    """Match clock in ms since kick-off, from period and timestamp."""
     try:
         h, m, s = ev["timestamp"].split(":")
         in_period = int((int(h) * 3600 + int(m) * 60 + float(s)) * 1000)
@@ -50,9 +50,9 @@ def dumps(obj) -> bytes:
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
-# ----------------------------------------------------------------------------- sink
+# ----------------------------------------------------------------------------- sinks
 class DrySink:
-    """Tidak mengirim apa pun; menghitung (dan opsional menyimpan) pesan."""
+    """Sends nothing; counts messages and optionally dumps them to a file."""
 
     def __init__(self, dump_path=None):
         self.counts = Counter()
@@ -77,7 +77,7 @@ class KafkaSink:
         try:
             from confluent_kafka import Producer
         except ImportError:
-            sys.exit("Library belum terpasang. Jalankan: pip install -r producers/requirements.txt")
+            sys.exit("confluent-kafka is not installed. Run: pip install -r producers/requirements.txt")
         self.p = Producer({
             "bootstrap.servers": bootstrap,
             "client.id": "football-replay-producer",
@@ -89,10 +89,10 @@ class KafkaSink:
         })
         self.counts = Counter()
         self.errors = []
-        md = self.p.list_topics(timeout=10)  # gagal cepat jika broker tidak terjangkau
+        md = self.p.list_topics(timeout=10)  # fail fast if the broker is unreachable
         missing = [t for t in topics if t not in md.topics]
         if missing:
-            sys.exit(f"Topic belum ada: {missing}. Pastikan service kafka-init sudah selesai.")
+            sys.exit(f"Missing topics: {missing}. Check that the kafka-init service has finished.")
 
     def _cb(self, err, msg):
         if err is not None:
@@ -118,40 +118,40 @@ class KafkaSink:
 
 # ----------------------------------------------------------------------------- main
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Replay StatsBomb events ke Kafka")
+    ap = argparse.ArgumentParser(description="Replay StatsBomb events into Kafka")
     ap.add_argument("--bootstrap", default="localhost:29092")
     ap.add_argument("--data-dir", default=str(ROOT / "data" / "statsbomb"))
     ap.add_argument("--competition", type=int, default=2)
     ap.add_argument("--season", type=int, default=27)
     ap.add_argument("--topic", default="match_events")
     ap.add_argument("--meta-topic", default="match_meta")
-    ap.add_argument("--matches", help="daftar match_id dipisah koma (menimpa --limit)")
-    ap.add_argument("--limit", type=int, help="batasi jumlah pertandingan (urut tanggal)")
-    ap.add_argument("--skip", type=int, default=0, help="lewati N pertandingan pertama (urut tanggal), mis. --skip 10 untuk matchday 2")
+    ap.add_argument("--matches", help="comma-separated match_ids (overrides --limit)")
+    ap.add_argument("--limit", type=int, help="max number of matches, in date order")
+    ap.add_argument("--skip", type=int, default=0, help="skip the first N matches, e.g. --skip 10 for matchday 2")
     ap.add_argument("--mode", choices=["live", "backfill"], default="live")
-    ap.add_argument("--speed", type=float, default=60.0, help="faktor percepatan jam pertandingan")
-    ap.add_argument("--concurrency", type=int, default=10, help="jumlah pertandingan bersamaan per gelombang")
+    ap.add_argument("--speed", type=float, default=60.0, help="match clock speed-up factor")
+    ap.add_argument("--concurrency", type=int, default=10, help="matches replayed together in one wave")
     ap.add_argument("--dup-rate", type=float, default=0.0)
     ap.add_argument("--bad-rate", type=float, default=0.0)
     ap.add_argument("--late-rate", type=float, default=0.0)
-    ap.add_argument("--late-max-events", type=int, default=200, help="event terlambat ditunda 1..N pesan")
+    ap.add_argument("--late-max-events", type=int, default=200, help="late events are held back 1..N messages")
     ap.add_argument("--meta-only", action="store_true",
-                    help="kirim HANYA metadata pertandingan ke topic match_meta (tanpa event); aman untuk dijalankan ulang")
+                    help="send only match metadata to match_meta, no events (safe to re-run)")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--run-id", default=None)
-    ap.add_argument("--dry-run", action="store_true", help="tidak mengirim ke Kafka")
-    ap.add_argument("--dump-jsonl", help="(dry-run) simpan semua pesan ke file JSONL")
+    ap.add_argument("--dry-run", action="store_true", help="do not send anything to Kafka")
+    ap.add_argument("--dump-jsonl", help="with --dry-run, write all messages to a JSONL file")
     ap.add_argument("--log-dir", default=str(ROOT / "logs"))
     args = ap.parse_args()
 
     if args.dup_rate + args.bad_rate + args.late_rate >= 1:
-        ap.error("jumlah dup/bad/late rate harus < 1")
+        ap.error("dup, bad and late rates must add up to less than 1")
 
     data = Path(args.data_dir)
     events_dir = data / "events"
     matches_path = data / "matches" / str(args.competition) / f"{args.season}.json"
     if not matches_path.exists():
-        sys.exit(f"Tidak ditemukan: {matches_path}. Jalankan scripts/download_statsbomb.py dulu.")
+        sys.exit(f"Not found: {matches_path}. Run scripts/download_statsbomb.py first.")
     matches = {m["match_id"]: m for m in json.loads(matches_path.read_text(encoding="utf-8"))}
 
     if args.matches:
@@ -165,21 +165,21 @@ def main() -> int:
     if args.limit:
         ids = ids[: args.limit]
     if not ids:
-        sys.exit("Tidak ada pertandingan yang bisa diputar (cek folder events/).")
+        sys.exit("No matches to replay. Check the events/ folder.")
 
     run_id = args.run_id or "run-" + datetime.now().strftime("%Y%m%d-%H%M%S")
     rng = random.Random(args.seed)
     sink = DrySink(args.dump_jsonl) if args.dry_run else KafkaSink(args.bootstrap, [args.topic, args.meta_topic])
 
     waves = [ids[i: i + args.concurrency] for i in range(0, len(ids), args.concurrency)]
-    print(f"run_id={run_id} mode={args.mode} speed={args.speed}x pertandingan={len(ids)} gelombang={len(waves)}"
+    print(f"run_id={run_id} mode={args.mode} speed={args.speed}x matches={len(ids)} waves={len(waves)}"
           f"{' [DRY-RUN]' if args.dry_run else ''}")
-    print(f"injeksi: dup={args.dup_rate} bad={args.bad_rate} late={args.late_rate}")
+    print(f"injection: dup={args.dup_rate} bad={args.bad_rate} late={args.late_rate}")
 
     stats = Counter()
     injected = {"duplicate": [], "late": [], "bad": []}
     t_start = time.time()
-    wave_base = t_start + 1.0  # jam replay virtual untuk gelombang berjalan (epoch detik)
+    wave_base = t_start + 1.0  # replay clock for the current wave (epoch seconds)
 
     def send_event(env: dict, key: str):
         env["produced_at"] = iso(time.time())
@@ -200,7 +200,7 @@ def main() -> int:
             for e in events:
                 items.append((clock_ms(e), e.get("index", 0), mid, m.get("match_date"), e))
         items.sort(key=lambda x: (x[0], x[1], x[2]))
-        pending = []  # event terlambat: [sisa_pesan, env, key]
+        pending = []  # late events: [messages left to wait, envelope, key]
 
         for clk, _idx, mid, mdate, e in items:
             sched = wave_base + clk / 1000.0 / args.speed
@@ -233,7 +233,7 @@ def main() -> int:
                 stats["bad_injected"] += 1
             elif roll < args.bad_rate + args.dup_rate:
                 send_event(env, key)
-                send_event(env, key)  # kirim ulang event yang sama
+                send_event(env, key)  # same event twice
                 injected["duplicate"].append(e.get("id"))
                 stats["dup_injected"] += 1
             elif roll < args.bad_rate + args.dup_rate + args.late_rate:
@@ -251,14 +251,14 @@ def main() -> int:
                 for _n, penv, pkey in due:
                     send_event(penv, pkey)
 
-        for _n, penv, pkey in pending:  # sisa event terlambat di akhir gelombang
+        for _n, penv, pkey in pending:  # late events still waiting at the end of the wave
             send_event(penv, pkey)
         sink.flush()
 
         duration_s = (max(i[0] for i in items) / 1000.0 / args.speed) if items else 0
         wave_base += duration_s + GAP_BETWEEN_WAVES_S
         el = time.time() - t_start
-        print(f"  gelombang {wi}/{len(waves)} selesai | event terkirim: {stats['events_sent']:,} | {el:,.0f} dtk")
+        print(f"  wave {wi}/{len(waves)} done | events sent: {stats['events_sent']:,} | {el:,.0f}s")
 
     sink.close()
     elapsed = time.time() - t_start
@@ -268,14 +268,14 @@ def main() -> int:
     log_path.write_text(json.dumps({"run_id": run_id, "args": vars(args), "stats": dict(stats), "injected": injected},
                                    indent=1, ensure_ascii=False), encoding="utf-8")
 
-    print("\n===== RINGKASAN =====")
-    print(f"Pesan event terkirim : {stats['events_sent']:,} (termasuk duplikat/rusak hasil injeksi)")
-    print(f"Pesan metadata       : {stats['meta_sent']:,}")
-    print(f"Injeksi              : duplikat={stats['dup_injected']} rusak={stats['bad_injected']} terlambat={stats['late_injected']}")
-    print(f"Durasi               : {elapsed:,.1f} dtk | throughput ~ {stats['events_sent'] / max(elapsed, 1e-9):,.0f} event/dtk")
+    print("\n===== SUMMARY =====")
+    print(f"Events sent        : {stats['events_sent']:,} (including injected duplicates and bad events)")
+    print(f"Metadata messages  : {stats['meta_sent']:,}")
+    print(f"Injected           : duplicates={stats['dup_injected']} bad={stats['bad_injected']} late={stats['late_injected']}")
+    print(f"Duration           : {elapsed:,.1f}s | throughput ~ {stats['events_sent'] / max(elapsed, 1e-9):,.0f} events/s")
     if sink.errors:
-        print(f"PERINGATAN: {len(sink.errors)} pesan gagal terkirim. Contoh: {sink.errors[:3]}")
-    print(f"Log injeksi          : {log_path}")
+        print(f"WARNING: {len(sink.errors)} messages failed to send. Examples: {sink.errors[:3]}")
+    print(f"Injection log      : {log_path}")
     return 0
 
 

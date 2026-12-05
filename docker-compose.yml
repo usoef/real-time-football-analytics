@@ -1,11 +1,10 @@
-# Football Match Analytics (Streaming)
-# Profil:
-#   (default)  : kafka, kafka-init, kafka-ui, postgres, minio, minio-init, grafana
-#   ingest     : nifi
-#   stream     : flink-jobmanager, flink-taskmanager
-# Contoh:
-#   docker compose up -d                               # inti (cukup untuk Mentoring 1)
-#   docker compose --profile ingest --profile stream up -d --build
+# Football Match Analytics (streaming)
+# Profiles:
+#   default : kafka, kafka-init, kafka-ui, postgres, minio (Silo), minio-init, grafana
+#   stream  : flink-jobmanager, flink-taskmanager
+# Examples:
+#   docker compose up -d                              # core services
+#   docker compose --profile stream up -d --build     # core services plus Flink
 
 name: football-streaming
 
@@ -19,7 +18,7 @@ services:
     container_name: kafka
     <<: *restart
     ports:
-      - "29092:29092"   # akses dari luar container
+      - "29092:29092"   # access from the host
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
@@ -34,6 +33,9 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
       KAFKA_HEAP_OPTS: "-Xms512m -Xmx512m"
+      # Keep the Kafka log on the volume so data survives container re-creation.
+      # Without this the apache/kafka image writes to a path inside the container.
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
     volumes:
       - kafka_data:/var/lib/kafka/data
     healthcheck:
@@ -79,6 +81,7 @@ services:
     image: postgres:16
     container_name: postgres
     <<: *restart
+    # synchronous_commit=off was tried and did not help: Flink CPU is the bottleneck, Postgres sits at 3-10%.
     command: ["postgres", "-c", "shared_buffers=512MB", "-c", "max_wal_size=2GB"]
     ports:
       - "5432:5432"
@@ -88,7 +91,7 @@ services:
       POSTGRES_DB: ${POSTGRES_DB}
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ./sql:/docker-entrypoint-initdb.d:ro
+      - ./sql:/docker-entrypoint-initdb.d:ro   # runs once, when the data volume is empty
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
       interval: 5s
@@ -96,16 +99,16 @@ services:
       retries: 10
 
   # ---------------------------------------------------------------- Object storage (S3-compatible)
-  # Catatan: image resmi minio/minio sudah ditarik dari Docker Hub. Dipakai fork komunitas
-  # pgsty/silo yang kompatibel S3 dan memakai variabel MINIO_ROOT_* yang sama.
-  # Nama service tetap "minio" agar endpoint http://minio:9000 tidak berubah.
+  # The official minio/minio image is no longer published, so this uses pgsty/silo, a community
+  # fork that is S3-compatible and reads the same MINIO_ROOT_* variables.
+  # The service keeps the name "minio" so the endpoint http://minio:9000 stays the same.
   minio:
-    image: pgsty/silo:latest
+    image: pgsty/silo:latest   # pin a release tag once it works for you
     container_name: minio
     <<: *restart
     command: server /data --console-address ":9001"
     ports:
-      - "19000:9000"   # S3 API
+      - "19000:9000"   # S3 API (shifted: Windows often reserves 9000/9001)
       - "19001:9001"   # Console
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER}
@@ -130,7 +133,7 @@ services:
         EP="--endpoint-url http://minio:9000"
         for i in $$(seq 1 30); do
           aws $$EP s3 ls >/dev/null 2>&1 && break
-          echo "menunggu object storage ($$i)..."; sleep 2
+          echo "waiting for object storage ($$i)..."; sleep 2
         done
         for b in raw clean flink-checkpoints; do
           aws $$EP s3api head-bucket --bucket $$b 2>/dev/null || aws $$EP s3 mb s3://$$b
@@ -151,7 +154,7 @@ services:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
       GF_USERS_ALLOW_SIGN_UP: "false"
-      # untuk datasource provisioning
+      # read by the datasource provisioning file
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
@@ -165,29 +168,7 @@ services:
       retries: 10
       start_period: 20s
 
-  # ---------------------------------------------------------------- NiFi (profil: ingest)
-  nifi:
-    image: apache/nifi:1.28.0
-    container_name: nifi
-    profiles: ["ingest"]
-    <<: *restart
-    ports:
-      - "8080:8080"
-    environment:
-      NIFI_WEB_HTTP_PORT: 8080
-      NIFI_JVM_HEAP_INIT: 1g
-      NIFI_JVM_HEAP_MAX: 1g
-    volumes:
-      - nifi_data:/opt/nifi/nifi-current/conf
-      - ./data/statsbomb:/data/statsbomb:ro   # taruh file JSON StatsBomb di sini
-    healthcheck:
-      test: ["CMD-SHELL", "curl -sf http://localhost:8080/nifi/ >/dev/null || exit 1"]
-      interval: 20s
-      timeout: 10s
-      retries: 15
-      start_period: 60s
-
-  # ---------------------------------------------------------------- Flink (profil: stream)
+  # ---------------------------------------------------------------- Flink (profile: stream)
   flink-jobmanager:
     build: ./flink
     image: football-flink:1.18
@@ -242,5 +223,4 @@ volumes:
   kafka_data:
   postgres_data:
   minio_data:
-  nifi_data:
   grafana_data:

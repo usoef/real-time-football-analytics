@@ -1,96 +1,84 @@
 # Football Match Analytics (Streaming)
 
-Platform streaming untuk event pertandingan sepak bola (replay StatsBomb Open Data).
-Stack: Docker, Python, NiFi, Kafka (KRaft), Flink (PyFlink), MinIO, PostgreSQL, Grafana.
+Near real-time match analytics for the 2015/16 Premier League. StatsBomb event data is replayed into Kafka, processed by Flink, stored in PostgreSQL and a Parquet data lake, and shown in Grafana.
 
-## Data dan atribusi
+The source is historical data replayed on the match clock, so the feed is simulated. The pipeline itself is a real streaming pipeline.
 
-Data pertandingan: **StatsBomb Open Data** (https://github.com/hudl/open-data, sebelumnya statsbomb/open-data),
-Premier League 2015/16, diputar ulang (replay) sebagai simulasi streaming.
+## Architecture
 
-Sesuai ketentuan repositori sumber, setiap publikasi, analisis, atau penyajian yang berbasis data ini wajib
-menyebut **StatsBomb sebagai sumber data** dan memakai **logo StatsBomb** (Media Pack: https://statsbomb.com/media-pack/).
-Baca juga `LICENSE.pdf` di repositori sumber. Proyek ini dibuat untuk keperluan belajar (final project bootcamp).
+```mermaid
+flowchart TD
+  SB["StatsBomb Open Data (JSON)"] --> P["Replay producer (Python)"]
+  P --> K[("Kafka: match_events, match_meta, events_dlq")]
+  K --> J4["Job 4 Lake"]
+  K --> J1["Job 1 Events"]
+  K --> J2["Job 2 Window"]
+  K --> J3["Job 3 Meta"]
+  J1 -- "bad events" --> K
+  J1 --> PG[("PostgreSQL: star schema")]
+  J2 --> PG
+  J3 --> PG
+  J4 --> S3[("Silo S3: raw, clean, checkpoints")]
+  PG --> G["Grafana"]
+```
+
+| Layer | Technology |
+|---|---|
+| Ingestion | Python producer, Kafka (KRaft) |
+| Processing | Flink 1.18 with PyFlink SQL |
+| Serving | PostgreSQL 16, Grafana 11 |
+| Data lake | Parquet on Silo (S3-compatible) |
+| Runtime | Docker Compose |
 
 ## Quick start
 
-```bash
-cp .env.example .env        # lalu ganti password
-docker compose up -d        # inti: Kafka, Postgres, MinIO, Kafka UI
-docker compose ps           # semua service harus running/healthy
-```
-
-Tambahkan komponen lain saat dibutuhkan (hemat RAM):
-
-```bash
-docker compose --profile ingest up -d             # NiFi
-docker compose --profile stream up -d --build     # Flink (build image pertama kali agak lama)
-```
-
-## Alamat service
-
-| Service | URL | Catatan |
-|---|---|---|
-| Kafka UI | http://localhost:8085 | lihat topic dan pesan |
-| Grafana | http://localhost:3000 | login dari `.env`; datasource Postgres sudah otomatis |
-| MinIO (Silo) Console | http://localhost:19001 | login dari `.env` |
-| Flink UI | http://localhost:8081 | profil `stream` |
-| NiFi | http://localhost:8080/nifi | profil `ingest` |
-| PostgreSQL | localhost:5432 | database `football` |
-
-Datasource Grafana (`Football Postgres`) di-provision otomatis dari `grafana/provisioning/`.
-
-Jika dijalankan di VM cloud, akses lewat IP VM dan buka port yang diperlukan hanya untuk IP kamu
-(jangan buka ke publik), atau pakai SSH tunnel. Isi `KAFKA_EXTERNAL_HOST` di `.env` dengan IP VM.
-
-## Verifikasi cepat
-
-```bash
-docker exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list
-docker exec postgres psql -U $POSTGRES_USER -d football -c '\dt'
-```
-
-Topic yang harus ada: `match_events`, `match_meta`, `events_dlq`.
-
-## Struktur repo
-
-```
-docker-compose.yml   .env.example   sql/   grafana/   flink/   flink_jobs/   producers/   nifi/   scripts/   docs/
-```
-
-## Reset total (menghapus semua data)
-
-```bash
-docker compose down -v
-```
-
-
-## Menjalankan kembali setelah komputer dimatikan
-
-Data aman: Kafka, Postgres, Silo (data lake), dan Grafana disimpan di volume Docker. Yang TIDAK tersimpan adalah
-job Flink (JobManager tidak memakai HA), jadi job harus dikirim ulang.
+Requirements: Docker Desktop with about 9 GB of memory, Python 3.10 or newer.
 
 ```powershell
-# Mematikan (sebelum istirahat). JANGAN memakai -v, itu menghapus semua data.
-docker compose --profile stream down
-
-# Menyalakan: buka Docker Desktop, tunggu "Engine running", lalu dari folder project
-docker compose --profile stream up -d
-docker compose ps
-
-# Cek data masih ada
-docker exec postgres psql -U de_user -d football -c "SELECT (SELECT count(*) FROM fact_event) AS event, (SELECT count(*) FROM dim_match) AS pertandingan;"
-
-# Kosongkan layer lake (job lake akan membangunnya ulang dari Kafka; tanpa ini data menjadi ganda)
-docker compose run --rm --entrypoint aws minio-init --endpoint-url http://minio:9000 s3 rm s3://clean/events --recursive
-docker compose run --rm --entrypoint aws minio-init --endpoint-url http://minio:9000 s3 rm s3://raw/match_events --recursive
-
-# Kirim ulang semua job (aman; sink Postgres idempoten)
+copy .env.example .env                       # then set the passwords
+python scripts/download_statsbomb.py --competition 2 --season 27   # 380 matches, about 1 GB
+docker compose --profile stream up -d --build
 powershell -ExecutionPolicy Bypass -File scripts\submit_all_jobs.ps1
-
-# Tunggu job mengejar topic (kolom LAG = 0 untuk semua grup)
-foreach ($g in "events-to-postgres","match-window-agg","events-to-lake","match-meta-to-postgres") { docker exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group $g }
+pip install -r producers/requirements.txt
+python producers/replay_producer.py --limit 10 --mode live
 ```
 
-Jika muncul error "ports are not available", Windows memesan ulang rentang port saat reboot:
-`netsh interface ipv4 show excludedportrange protocol=tcp`, lalu ubah port sisi kiri di `docker-compose.yml`.
+On Linux or macOS, submit each job with `docker exec flink-jobmanager flink run -d -py /opt/flink/jobs/<job>.py`.
+
+| Service | URL |
+|---|---|
+| Grafana | http://localhost:3000 |
+| Flink | http://localhost:8081 |
+| Kafka UI | http://localhost:8085 |
+| Silo console | http://localhost:19001 |
+| PostgreSQL | localhost:5432 |
+
+Open the Grafana dashboard "Football Match Analytics (Live)" and pick a match. The panel labels are in Indonesian.
+
+## Repository layout
+
+```
+docker-compose.yml   .env.example
+docs/          DOCUMENTATION.md, RUNBOOK.md
+flink/         Dockerfile
+flink_jobs/    the four streaming jobs, lake_check.py, smoke_test.py
+producers/     replay_producer.py
+scripts/       data download, profiling, reconciliation, job helpers
+sql/           schema and migrations
+grafana/       provisioned datasource and dashboard
+```
+
+## Documentation
+
+- [docs/DOCUMENTATION.md](docs/DOCUMENTATION.md): design, jobs, data model, test results, trade-offs and limitations.
+- [docs/RUNBOOK.md](docs/RUNBOOK.md): clean reset, test phases and troubleshooting.
+
+## Restarting
+
+Data lives in Docker volumes and survives `docker compose stop` and `down`. Flink jobs do not, so submit them again after a restart and empty the lake buckets first. Never use `down -v` unless you want to wipe everything. Details are in the runbook.
+
+## Data and attribution
+
+Match data is from [StatsBomb Open Data](https://github.com/hudl/open-data), formerly statsbomb/open-data. Anything published from this data must credit StatsBomb as the source and use the StatsBomb logo, available in their [media pack](https://statsbomb.com/media-pack/). See `LICENSE.pdf` in the source repository.
+
+This project was built as a data engineering bootcamp final project.

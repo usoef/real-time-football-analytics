@@ -1,9 +1,11 @@
 """
-Rekonsiliasi: hitung angka yang SEHARUSNYA ada di database untuk N pertandingan pertama
-(urutan dan syarat pemilihan sama dengan replay_producer.py), langsung dari file sumber.
-Bandingkan hasilnya dengan query Postgres.
+Reconciliation helper: compute, straight from the source files, the numbers that should
+exist in the database for a slice of matches. Match selection and order are the same as
+in replay_producer.py, so --skip and --limit mean the same thing in both.
 
-Jalankan:  python scripts/verify_subset.py --limit 10
+Usage:
+  python scripts/verify_subset.py --limit 10
+  python scripts/verify_subset.py --skip 50 --limit 20
 """
 import argparse
 import json
@@ -22,7 +24,7 @@ def main() -> int:
     ap.add_argument("--competition", type=int, default=2)
     ap.add_argument("--season", type=int, default=27)
     ap.add_argument("--limit", type=int, default=10)
-    ap.add_argument("--skip", type=int, default=0, help="lewati N pertandingan pertama (sama dengan --skip di producer)")
+    ap.add_argument("--skip", type=int, default=0, help="skip the first N matches (same as the producer)")
     args = ap.parse_args()
 
     data = Path(args.data_dir)
@@ -52,7 +54,7 @@ def main() -> int:
                 own_goals += tname == "Own Goal For"
             if "possession_team" in e and tname not in NON_PLAY:
                 poss += 1
-            if e["type"]["name"] == "Shot":
+            if tname == "Shot":
                 s = e.get("shot", {})
                 shots += 1
                 xg += s.get("statsbomb_xg") or 0.0
@@ -60,16 +62,16 @@ def main() -> int:
                 goals += name == "Goal"
                 on_target += name in ON_TARGET
 
-    print(f"Pertandingan diperiksa : {len(ids)}  -> {ids}")
-    print("\nHARUSNYA ada di database:")
-    print(f"  fact_event  (baris)         : {n}")
-    print(f"  fact_shot   (baris)         : {shots}")
-    print(f"  fact_shot   gol / on_target : {goals} / {on_target}")
-    print(f"  fact_shot   xG total        : {xg:.2f}   (toleransi +-0.01 karena pembulatan 4 desimal per baris)")
+    print(f"Matches checked: {len(ids)} -> {ids}")
+    print("\nExpected in the database:")
+    print(f"  fact_event rows                        : {n}")
+    print(f"  fact_shot rows                         : {shots}")
+    print(f"  fact_shot goals / on target            : {goals} / {on_target}")
+    print(f"  fact_shot total xG                     : {xg:.2f}  (+-0.01, xG is rounded to 4 decimals per row)")
     print(f"  dim_team / dim_player / dim_event_type : {len(teams)} / {len(players)} / {len(types)}")
-    print("\nHARUSNYA ada di fact_match_window (jumlah seluruh baris):")
+    print("\nExpected in fact_match_window (sum over all rows):")
     print(f"  shots={shots}  xg_sum={xg:.2f}  passes={passes}  passes_completed={passes_ok}")
-    print(f"  goals={goals + own_goals} (tembakan bergol {goals} + gol bunuh diri {own_goals})  shots_on_target={on_target}")
+    print(f"  goals={goals + own_goals} (shots {goals} + own goals {own_goals})  shots_on_target={on_target}")
     print(f"  pressures={pressures}  ball_recoveries={recoveries}  fouls_committed={fouls}  possession_events={poss}")
     return 0
 

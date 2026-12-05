@@ -1,19 +1,18 @@
 """
-Job Flink 1: Kafka (match_events) -> validasi -> dedup -> PostgreSQL (+ DLQ).
+Flink job 1: Kafka (match_events) -> validate -> dedup -> PostgreSQL, bad events -> DLQ.
 
-Alur:
-  match_events (teks mentah)
-      |-- parse + validasi (JSON rusak / field wajib hilang) --> events_dlq   (Kafka)
-      |-- dedup berdasarkan event_id (keep-first, state di-TTL)
-              |--> fact_event      (upsert)
-              |--> fact_shot       (upsert, hanya event Shot)
-              |--> dim_team / dim_player / dim_event_type (upsert)
+  match_events (raw text)
+      |-- parse and validate (broken JSON, missing required fields) --> events_dlq (Kafka)
+      |-- dedup on event_id (keep first, state has a TTL)
+              |--> fact_event                          (upsert)
+              |--> fact_shot                           (upsert, Shot events only)
+              |--> dim_team, dim_player, dim_event_type (upsert)
 
-Dijalankan sebagai job streaming (tanpa batas) dengan mode detached:
+Runs as an unbounded streaming job:
   docker exec flink-jobmanager flink run -d -py /opt/flink/jobs/events_to_postgres.py
 
-Idempoten: kalau event yang sama masuk lagi (replay, restart), dedup membuangnya, dan jika lolos
-(state sudah kedaluwarsa) upsert Postgres (ON CONFLICT) tetap mencegah baris ganda.
+Re-running is safe. A repeated event is dropped by the dedup, and if it gets past it
+(state expired) the Postgres upsert (ON CONFLICT) still prevents a duplicate row.
 """
 import os
 
@@ -24,8 +23,8 @@ PG_HOST = os.environ.get("PG_HOST", "postgres")
 PG_DB = os.environ["POSTGRES_DB"]
 PG_USER = os.environ["POSTGRES_USER"]
 PG_PASSWORD = os.environ["POSTGRES_PASSWORD"]
-# stringtype=unspecified: agar teks UUID dari Flink bisa masuk ke kolom bertipe uuid
-JDBC_URL = f"jdbc:postgresql://{PG_HOST}:5432/{PG_DB}?stringtype=unspecified&reWriteBatchedInserts=true"
+# stringtype=unspecified lets Flink write UUID text into uuid columns
+JDBC_URL = f"jdbc:postgresql://{PG_HOST}:5432/{PG_DB}?stringtype=unspecified"
 
 
 def jdbc_options(table: str) -> str:
@@ -47,7 +46,7 @@ def main():
     cfg.set("pipeline.name", "football-events-to-postgres")
     cfg.set("parallelism.default", "2")
     cfg.set("execution.checkpointing.interval", "10 s")
-    cfg.set("table.exec.state.ttl", "2 h")  # state dedup dibatasi; upsert Postgres jadi pengaman
+    cfg.set("table.exec.state.ttl", "2 h")  # bounds the dedup state; the upsert is the safety net
 
     # ------------------------------------------------------------------ source
     t_env.execute_sql(f"""
@@ -64,7 +63,7 @@ def main():
         )
     """)
 
-    # ------------------------------------------------------------------ parse + validasi
+    # ------------------------------------------------------------------ parse and validate
     t_env.execute_sql("""
         CREATE TEMPORARY VIEW parsed AS
         SELECT
@@ -187,7 +186,7 @@ def main():
         ) WITH ({jdbc_options('dim_event_type')})
     """)
 
-    # ------------------------------------------------------------------ satu job, beberapa insert
+    # ------------------------------------------------------------------ one job, several inserts
     stmts = t_env.create_statement_set()
 
     stmts.add_insert_sql("""
@@ -227,7 +226,7 @@ def main():
         SELECT DISTINCT event_type_id, event_type_name FROM deduped WHERE event_type_id IS NOT NULL
     """)
 
-    stmts.execute()  # dengan 'flink run -d' perintah ini kembali setelah job disubmit
+    stmts.execute()  # with 'flink run -d' this returns once the job is submitted
 
 
 if __name__ == "__main__":

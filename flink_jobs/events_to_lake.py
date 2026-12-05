@@ -1,17 +1,19 @@
 """
-Job Flink 4: Kafka (match_events) -> data lake Parquet di MinIO/Silo (S3-compatible).
+Flink job 4: Kafka (match_events) -> Parquet data lake on Silo (S3-compatible).
 
-Dua layer, ditulis oleh satu job:
-  RAW   s3://raw/match_events/dt=<tanggal ingest>/        : semua pesan apa adanya (termasuk rusak/duplikat),
-                                                             plus metadata Kafka (partition, offset, timestamp)
-  CLEAN s3://clean/events/competition_id=../season_id=../match_date=../ : event valid, sudah dedup dan diratakan
+Two layers, written by one job:
+  RAW    s3://raw/match_events/dt=<ingest date>/
+         Every message as received (including bad and duplicate ones) plus Kafka partition, offset and timestamp.
+  CLEAN  s3://clean/events/competition_id=../season_id=../match_date=../
+         Valid events, deduplicated and flattened.
 
-Catatan:
-  * Writer Parquet menutup file pada setiap checkpoint (interval 30 dtk), jadi file kecil bermunculan.
-    Pada produksi perlu compaction; ini dicatat sebagai keterbatasan/rekomendasi.
-  * Job ini terpisah dari job Postgres supaya kegagalan di lake tidak mengganggu jalur serving.
+Notes:
+  * The Parquet writer closes files on every checkpoint (30 s), so many small files pile up.
+    A production setup needs compaction.
+  * Kept separate from the Postgres job so a lake failure does not affect the serving path.
+  * Not idempotent on re-submit: the job reads Kafka from the start, so empty the buckets first.
 
-Jalankan:
+Run:
   docker exec flink-jobmanager flink run -d -py /opt/flink/jobs/events_to_lake.py
 """
 import os
@@ -83,7 +85,7 @@ def main():
         )
     """)
 
-    # ------------------------------------------------------------------ parse + validasi + dedup (logika sama dengan job 1)
+    # ------------------------------------------------------------------ parse, validate and dedup (same logic as job 1)
     t_env.execute_sql("""
         CREATE TEMPORARY VIEW parsed AS
         SELECT
@@ -154,7 +156,7 @@ def main():
                event_type_id, event_type_name, team_id, team_name, player_id, player_name,
                possession_team_id, loc_x, loc_y, end_loc_x, end_loc_y, outcome, under_pressure,
                event_time, xg, body_part, competition_id, season_id,
-               CAST(match_date AS STRING)   -- teks 'yyyy-MM-dd' agar nama folder terbaca (DATE jadi angka hari)
+               CAST(match_date AS STRING)   -- as text, otherwise the folder name is a day number
         FROM deduped
     """)
     stmts.execute()

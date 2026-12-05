@@ -1,8 +1,8 @@
 """
-Pemeriksaan isi data lake (mode batch, selesai sendiri).
-Membaca Parquet di s3://raw dan s3://clean lalu menghitung baris, event unik, dan pertandingan.
+Reads the lake back (batch mode, finishes on its own) and prints row counts, distinct events
+and matches for the raw and clean layers.
 
-Jalankan:
+Run:
   docker exec flink-jobmanager flink run -py /opt/flink/jobs/lake_check.py
 """
 from pyflink.table import EnvironmentSettings, TableEnvironment
@@ -35,17 +35,17 @@ def main():
         )
     """)
 
-    print("\n=== RAW (semua pesan Kafka apa adanya) ===")
+    print("\n=== RAW (every Kafka message as received) ===")
     t_env.execute_sql("""
-        SELECT COUNT(*) AS baris_raw, COUNT(DISTINCT kafka_partition) AS partisi,
+        SELECT COUNT(*) AS raw_rows, COUNT(DISTINCT kafka_partition) AS partitions,
                MIN(kafka_offset) AS offset_min, MAX(kafka_offset) AS offset_max
         FROM lake_raw
     """).print()
 
-    print("\n=== CLEAN (event valid, dedup) ===")
+    print("\n=== CLEAN (valid events, deduplicated) ===")
     t_env.execute_sql("""
-        SELECT COUNT(*) AS baris_clean, COUNT(DISTINCT event_id) AS event_unik,
-               COUNT(DISTINCT match_id) AS pertandingan, ROUND(SUM(CAST(xg AS DOUBLE)), 2) AS xg_total
+        SELECT COUNT(*) AS clean_rows, COUNT(DISTINCT event_id) AS distinct_events,
+               COUNT(DISTINCT match_id) AS matches, ROUND(SUM(CAST(xg AS DOUBLE)), 2) AS xg_total
         FROM lake_clean
     """).print()
 

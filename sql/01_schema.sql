@@ -1,22 +1,21 @@
--- Star schema (mart/gold) untuk pipeline streaming.
--- Dijalankan otomatis saat volume Postgres pertama kali dibuat.
+-- Star schema (mart layer) for the streaming pipeline.
+-- Runs automatically the first time the Postgres volume is created.
 --
--- Keputusan desain: PRIMARY KEY dan referensi antar tabel memakai business key (ID dari StatsBomb),
--- bukan surrogate key SERIAL. Alasannya (streaming):
---   * job Flink bisa menulis dimensi dan fact secara independen tanpa lookup/urutan muat,
---   * upsert idempoten (ON CONFLICT) berlaku sama untuk replay ulang,
---   * ID StatsBomb stabil dan unik, jadi tidak ada kebutuhan bisnis untuk surrogate key.
--- Constraint FOREIGN KEY sengaja tidak dipasang (data tiba tanpa urutan tetap);
--- integritas referensial dijaga lewat data quality check.
+-- Keys are business keys (StatsBomb IDs), not SERIAL surrogate keys:
+--   * Flink writes dimensions and facts independently, with no lookups or load order.
+--   * Upserts (ON CONFLICT) stay idempotent when data is replayed.
+--   * StatsBomb IDs are stable and unique.
+-- There are no FOREIGN KEY constraints on purpose: rows arrive in no fixed order.
+-- Referential integrity is checked by reconciliation instead.
 
--- ---------------- Dimensi ----------------
+-- ---------------- Dimensions ----------------
 CREATE TABLE IF NOT EXISTS dim_date (
-  date_key     INT PRIMARY KEY,          -- format YYYYMMDD
+  date_key     INT PRIMARY KEY,          -- YYYYMMDD
   full_date    DATE NOT NULL UNIQUE,
   year         SMALLINT NOT NULL,
   month        SMALLINT NOT NULL,
   day          SMALLINT NOT NULL,
-  day_of_week  SMALLINT NOT NULL         -- 1 = Senin ... 7 = Minggu
+  day_of_week  SMALLINT NOT NULL         -- 1 = Monday ... 7 = Sunday
 );
 
 INSERT INTO dim_date
@@ -64,8 +63,8 @@ CREATE TABLE IF NOT EXISTS dim_match (
   stadium_name   TEXT
 );
 
--- ---------------- Fact ----------------
--- Dipartisi range per match_date. Primary key wajib memuat kolom partisi.
+-- ---------------- Facts ----------------
+-- Range-partitioned on match_date. The primary key has to include the partition column.
 CREATE TABLE IF NOT EXISTS fact_event (
   event_id           UUID NOT NULL,
   match_id           INT  NOT NULL,
@@ -77,20 +76,20 @@ CREATE TABLE IF NOT EXISTS fact_event (
   event_type_id      INT,
   team_id            INT,
   player_id          INT,
-  possession_team_id INT,              -- tim yang menguasai bola saat event
+  possession_team_id INT,              -- team in possession when the event happened
   loc_x              NUMERIC(6,2),
   loc_y              NUMERIC(6,2),
-  end_loc_x          NUMERIC(6,2),     -- tujuan umpan/carry (jika ada)
+  end_loc_x          NUMERIC(6,2),     -- end of a pass, carry or shot, if any
   end_loc_y          NUMERIC(6,2),
-  outcome            TEXT,             -- hasil event (umpan: 'Complete' bila tanpa field outcome)
+  outcome            TEXT,             -- passes: 'Complete' when the source has no outcome field
   under_pressure     BOOLEAN,
-  event_time         TIMESTAMPTZ,      -- jam replay (event-time)
+  event_time         TIMESTAMPTZ,      -- replay clock
   ingested_at        TIMESTAMPTZ DEFAULT now(),
   PRIMARY KEY (event_id, match_date)
 ) PARTITION BY RANGE (match_date);
 
--- Partisi default menampung semua data. Tambah partisi per bulan/musim
--- setelah rentang tanggal data diketahui, contoh:
+-- Everything currently lands in the default partition. Add monthly or seasonal
+-- partitions once the date range is known, for example:
 --   CREATE TABLE fact_event_2015 PARTITION OF fact_event
 --     FOR VALUES FROM ('2015-01-01') TO ('2016-01-01');
 CREATE TABLE IF NOT EXISTS fact_event_default PARTITION OF fact_event DEFAULT;
@@ -114,23 +113,21 @@ CREATE INDEX IF NOT EXISTS idx_fact_shot_match ON fact_shot (match_id);
 CREATE TABLE IF NOT EXISTS fact_match_window (
   match_id          INT NOT NULL,
   team_id           INT NOT NULL,
-  window_start      SMALLINT NOT NULL,   -- menit ke-N
-  -- metrik awal
+  window_start      SMALLINT NOT NULL,   -- match minute
   shots             INT,
   xg_sum            NUMERIC(6,4),
   passes            INT,
-  possession_events INT,                 -- jumlah event saat tim menguasai bola; persentase dihitung di view
-  -- metrik tambahan
-  goals             INT,                 -- gol tim = Shot 'Goal' + event 'Own Goal For'
+  possession_events INT,                 -- events while the team had the ball; the percentage is computed in a view
+  goals             INT,                 -- Shot 'Goal' plus 'Own Goal For' events
   shots_on_target   INT,
-  passes_completed  INT,                 -- pass accuracy = passes_completed / passes (hitung di query)
+  passes_completed  INT,                 -- pass accuracy = passes_completed / passes, computed in queries
   pressures         INT,
   ball_recoveries   INT,
   fouls_committed   INT,
   PRIMARY KEY (match_id, team_id, window_start)
 );
 
--- View turunan (lihat juga sql/migrations/002_fact_match_window.sql)
+-- Derived views
 CREATE OR REPLACE VIEW v_match_minute AS
 SELECT w.*,
        ROUND(100.0 * w.possession_events
