@@ -3,7 +3,14 @@
 Platform streaming untuk event pertandingan sepak bola (replay StatsBomb Open Data).
 Stack: Docker, Python, NiFi, Kafka (KRaft), Flink (PyFlink), MinIO, PostgreSQL, Grafana.
 
-> Data: StatsBomb Open Data. Cek lisensi dan ketentuan atribusinya sebelum memakai, lalu cantumkan atribusi di sini.
+## Data dan atribusi
+
+Data pertandingan: **StatsBomb Open Data** (https://github.com/hudl/open-data, sebelumnya statsbomb/open-data),
+Premier League 2015/16, diputar ulang (replay) sebagai simulasi streaming.
+
+Sesuai ketentuan repositori sumber, setiap publikasi, analisis, atau penyajian yang berbasis data ini wajib
+menyebut **StatsBomb sebagai sumber data** dan memakai **logo StatsBomb** (Media Pack: https://statsbomb.com/media-pack/).
+Baca juga `LICENSE.pdf` di repositori sumber. Proyek ini dibuat untuk keperluan belajar (final project bootcamp).
 
 ## Quick start
 
