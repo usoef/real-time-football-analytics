@@ -45,7 +45,7 @@ def main():
     print("\n=== CLEAN (valid events, deduplicated) ===")
     t_env.execute_sql("""
         SELECT COUNT(*) AS clean_rows, COUNT(DISTINCT event_id) AS distinct_events,
-               COUNT(DISTINCT match_id) AS matches, ROUND(SUM(CAST(xg AS DOUBLE)), 2) AS xg_total
+               COUNT(DISTINCT match_id) AS `matches`, ROUND(SUM(CAST(xg AS DOUBLE)), 2) AS xg_total
         FROM lake_clean
     """).print()
 
